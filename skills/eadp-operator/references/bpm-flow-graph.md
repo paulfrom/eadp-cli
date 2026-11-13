@@ -276,6 +276,25 @@ eadp bpm graph diff --file tbs.json --env test --flow TBS_PROJECT
   coordinates and rendering artifacts; they must never change conditions, executors, node kinds,
   edge endpoints, default/agree/reverse flags or any other path semantics to resemble a visual reference.
 
+### Keep migration geometry unchanged and regenerate only new imports
+
+- `resource compare|sync bpm-flow-graph` and `bpm-migration` preserve source `startPoint`, `endPoint`
+  and `pointsList` unchanged. Never run the new-import geometry rule during environment migration.
+- For independent business input, provide the canonical business graph and each node's center `x/y`.
+  Do not construct raw `defJson`, copy coordinates from another graph, or rely on hand-written edge
+  geometry. `bpm graph import` deterministically replaces every writable edge's `startPoint`,
+  `endPoint` and `pointsList`, removes stale anchor IDs, and includes the result in idempotent
+  comparison/read-back verification.
+- Match the designer's actual anchors: events use radius 15; tasks use half-width 65 and half-height
+  20; gateways use right `(22,-10)`, bottom `(0,35)`, left `(-22,-10)` and top `(0,-33)` offsets.
+- When `source.x < target.x`, connect source-right to target-left with a 30px horizontal exit and an
+  orthogonal route. When `source.x > target.x`, use bottom anchors if `source.y >= target.y`, otherwise
+  top anchors, with a 30px vertical exit. For equal x, connect bottom-to-top downward or top-to-bottom
+  upward. Remove collinear redundant bend points. Any preview or checker must use these same final
+  segments rather than an idealized straight line.
+- Require finite numeric coordinates for every node. After a verified import, preview again and
+  require `unchanged`; generated geometry must not cause a new update on every run.
+
 ## Verify business semantics by executing an expectation matrix
 
 Structural validation is not business verification. Before `import --apply`, derive an expectation

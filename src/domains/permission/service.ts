@@ -1,10 +1,9 @@
 import { Command } from "commander";
 import { resolveEnvironment } from "../../config/resolve.js";
 import { ConfigStore } from "../../config/store.js";
-import { CliError, cliErrorDetails } from "../../errors.js";
+import { CliError } from "../../errors.js";
 import { printValue } from "../../io.js";
-import { OperationRecorder } from "../../operations/recorder.js";
-import { OperationLogStore } from "../../operations/store.js";
+import { executeOperation } from "../../operations/execute.js";
 import { inferProjectModuleName } from "./project-discovery.js";
 import { getRuntimeOptions } from "../../runtime-options.js";
 import { assertTenantScope } from "../../tenant.js";
@@ -249,16 +248,17 @@ export async function applyFeatureGroup(
     return;
   }
 
-  const recorder = new OperationRecorder(
-    new OperationLogStore(store.directory),
-    "eadp permission apply feature-group",
-    context.environment
-  );
-  try {
+  const result = await executeOperation({
+    apply: true,
+    operationStoreDirectory: store.directory,
+    command: "eadp permission apply feature-group",
+    environment: context.environment,
+    rollbackTarget: "已新增的功能项组和应用模块"
+  }, async (recorder) => {
     let targetAppModule = appModule;
     if (!targetAppModule) {
       const savedModule = await context.client.save("appModule", moduleDesired);
-      await recorder.recordAction({
+      await recorder!.recordAction({
         type: "create-entity",
         service: "sei-basic",
         resource: "appModule",
@@ -282,7 +282,7 @@ export async function applyFeatureGroup(
       appModuleId: targetAppModuleId
     };
     const savedGroup = await context.client.save("featureGroup", groupDesired);
-    await recorder.recordAction({
+    await recorder!.recordAction({
       type: "create-entity",
       service: "sei-basic",
       resource: "featureGroup",
@@ -294,53 +294,39 @@ export async function applyFeatureGroup(
     if (!verifiedGroup || !sameFields(verifiedGroup, groupDesired, ["code", "name", "appModuleId"])) {
       throw new CliError(`功能项组创建后回查验证失败：${code}`);
     }
-    const operationId = await recorder.complete();
-    printValue(
-      {
-        kind: "eadp.permission.feature-group.apply.v1",
-        environment: context.environment,
-        applied: true,
+    return {
+      kind: "eadp.permission.feature-group.apply.v1",
+      environment: context.environment,
+      applied: true,
+      action: "create",
+      appModuleAction: moduleAction,
+      featureGroupAction: "create",
+      appModule: {
+        action: moduleAction,
+        code: appCode,
+        name: moduleName,
+        rank: moduleRank,
+        before: appModule ?? null,
+        desired: moduleDesired,
+        actual: targetAppModule,
+        ...(inferred
+          ? { inference: { source: inferred.source, projectPath: inferred.projectPath } }
+          : { inference: { source: "remote" as const } })
+      },
+      featureGroup: {
         action: "create",
-        appModuleAction: moduleAction,
-        featureGroupAction: "create",
-        appModule: {
-          action: moduleAction,
-          code: appCode,
-          name: moduleName,
-          rank: moduleRank,
-          before: appModule ?? null,
-          desired: moduleDesired,
-          actual: targetAppModule,
-          ...(inferred
-            ? { inference: { source: inferred.source, projectPath: inferred.projectPath } }
-            : { inference: { source: "remote" as const } })
-        },
-        featureGroup: {
-          action: "create",
-          before: null,
-          desired: groupDesired,
-          actual: verifiedGroup
-        },
         before: null,
         desired: groupDesired,
-        saved: savedGroup,
-        ...(operationId ? { operationId } : {}),
-        verified: true,
-        verifiedFeatureGroup: verifiedGroup
+        actual: verifiedGroup
       },
-      options.compact
-    );
-  } catch (error) {
-    await recorder.fail(error);
-    const suffix = recorder.hasActions
-      ? `；可使用 operation-id ${recorder.operationId} 回滚已新增的功能项组和应用模块`
-      : "";
-    const message = `${error instanceof Error ? error.message : String(error)}${suffix}`;
-    if (error instanceof CliError) {
-      throw new CliError(message, error.exitCode, cliErrorDetails(error));
-    }
-    throw new CliError(message);
-  }
+      before: null,
+      desired: groupDesired,
+      saved: savedGroup,
+      verified: true,
+      verifiedFeatureGroup: verifiedGroup
+    };
+  });
+  printValue(result, options.compact);
 }
 
 export function sameFields(
@@ -474,15 +460,14 @@ export async function assignPermission(
   const counts = buildPermissionCopyCounts(diffs);
   const hasChanges = diffs.some((diff) => diff.added.length > 0);
 
-  let recorder: OperationRecorder | undefined;
-  let operationId: string | undefined;
-  try {
-    if (options.apply && hasChanges) {
-      recorder = new OperationRecorder(
-        new OperationLogStore(store.directory),
-        "eadp permission assign permission",
-        context.environment
-      );
+  const result = await executeOperation({
+    apply: options.apply === true && hasChanges,
+    operationStoreDirectory: store.directory,
+    command: "eadp permission assign permission",
+    environment: context.environment,
+    rollbackTarget: "部分已新增关系"
+  }, async (recorder) => {
+    if (recorder) {
       for (const diff of diffs) {
         if (diff.added.length === 0) continue;
         const addedIds = diff.added.map(permissionRelationId);
@@ -501,44 +486,25 @@ export async function assignPermission(
     if (options.apply) {
       const verifiedRelations = await readPermissionRelations(context.client, targetId);
       verified = verifyPermissionCopy(diffs, verifiedRelations);
-      if (!verified) {
-        throw new CliError("权限关系写入后回查失败");
-      }
-      if (recorder) {
-        operationId = await recorder.complete();
-      }
+      if (!verified) throw new CliError("权限关系写入后回查失败");
     }
-
-    printValue(
-      {
-        kind: "eadp.permission.copy.v1",
-        environment: context.environment,
-        applied: options.apply === true && hasChanges,
-        action: hasChanges ? (options.apply ? "assigned" : "preview") : "unchanged",
-        source,
-        sourceDirect: requested,
-        target,
-        requested,
-        skippedPublic,
-        alreadyAssigned,
-        added,
-        counts,
-        ...(operationId ? { operationId } : {}),
-        verified
-      },
-      options.compact
-    );
-  } catch (error) {
-    if (recorder) {
-      await recorder.fail(error);
-    }
-    const suffix = recorder?.hasActions
-      ? `；部分关系可能已新增，可使用 operation-id ${recorder.operationId} 回滚`
-      : "";
-    throw new CliError(
-      `${error instanceof Error ? error.message : String(error)}${suffix}`
-    );
-  }
+    return {
+      kind: "eadp.permission.copy.v1",
+      environment: context.environment,
+      applied: options.apply === true && hasChanges,
+      action: hasChanges ? (options.apply ? "assigned" : "preview") : "unchanged",
+      source,
+      sourceDirect: requested,
+      target,
+      requested,
+      skippedPublic,
+      alreadyAssigned,
+      added,
+      counts,
+      verified
+    };
+  });
+  printValue(result, options.compact);
 }
 
 export async function resolvePermissionEmployee(
@@ -1207,11 +1173,14 @@ export async function recordOperation(
   command: string,
   action: NewOperationAction
 ): Promise<string> {
-  const recorder = new OperationRecorder(
-    new OperationLogStore(store.directory),
+  const result = await executeOperation({
+    apply: true,
+    operationStoreDirectory: store.directory,
     command,
     environment
-  );
-  await recorder.recordAction(action);
-  return (await recorder.complete())!;
+  }, async (recorder) => {
+    await recorder!.recordAction(action);
+    return {};
+  });
+  return result.operationId!;
 }

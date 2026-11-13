@@ -1,6 +1,6 @@
 /**
  * skill / update 必测矩阵：
- * - skill install/upgrade 覆盖 Codex、WorkBuddy、Claude、Qoder 四个平台
+ * - skill install/upgrade 覆盖 Codex、WorkBuddy、Claude、Qoder、Cursor 五个平台
  * - update：npm 升级失败立即停止，不执行 Skill 操作
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -17,7 +17,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-type HomeEnv = "CODEX_HOME" | "WORKBUDDY_HOME" | "CLAUDE_HOME" | "QODER_HOME";
+type HomeEnv = "CODEX_HOME" | "WORKBUDDY_HOME" | "CLAUDE_HOME" | "QODER_HOME" | "CURSOR_HOME";
 const skillNames = ["eadp-operator", "eadp-resource-contract"] as const;
 
 function withHomes(homes: Record<HomeEnv, string>, action: () => Promise<void>): Promise<void> {
@@ -36,7 +36,7 @@ function withHomes(homes: Record<HomeEnv, string>, action: () => Promise<void>):
 }
 
 async function makeHomes(): Promise<Record<HomeEnv, string>> {
-  const names: HomeEnv[] = ["CODEX_HOME", "WORKBUDDY_HOME", "CLAUDE_HOME", "QODER_HOME"];
+  const names: HomeEnv[] = ["CODEX_HOME", "WORKBUDDY_HOME", "CLAUDE_HOME", "QODER_HOME", "CURSOR_HOME"];
   const homes = Object.fromEntries(
     await Promise.all(names.map(async (name) => [name, await mkdtemp(join(tmpdir(), `eadp-${name.toLowerCase()}-`))]))
   ) as Record<HomeEnv, string>;
@@ -44,8 +44,8 @@ async function makeHomes(): Promise<Record<HomeEnv, string>> {
   return homes;
 }
 
-describe("skill install / upgrade：四个平台", () => {
-  it("install 同时安装到 Codex、WorkBuddy、Claude 与 Qoder 的用户级 skills 目录", async () => {
+describe("skill install / upgrade：五个平台", () => {
+  it("install 同时安装到 Codex、WorkBuddy、Claude、Qoder 与 Cursor 的用户级 skills 目录", async () => {
     const homes = await makeHomes();
     await withHomes(homes, async () => {
       await createProgram().parseAsync(["skill", "install"], { from: "user" });

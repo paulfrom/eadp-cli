@@ -1,5 +1,5 @@
 import { CliError } from "../../errors.js";
-import { sendRequest } from "../../http/client.js";
+import { sendRequest, type ResponseResult } from "../../http/client.js";
 import {
   EADP_PAGE_SIZE,
   iteratePages,
@@ -107,12 +107,12 @@ export class ResourceClient {
     options: ContractQueryOptions = {}
   ): Promise<ResourceRecord[]> {
     if (contract.read === "findAll") {
-      const data = await this.requestContract(contract, contract.query, undefined);
+      const data = await this.request(contract.query.path, contract.query.method, undefined, undefined, contract.service);
       const rows = extractRows(data);
       return filterRecords(rows, options.filters, options.quickSearchValue);
     }
     if (contract.read === "tree") {
-      const data = await this.requestContract(contract, contract.query, undefined);
+      const data = await this.request(contract.query.path, contract.query.method, undefined, undefined, contract.service);
       const rows = extractRows(data);
       return filterRecords(rows, options.filters, options.quickSearchValue);
     }
@@ -131,7 +131,7 @@ export class ResourceClient {
       endpoint: contract.query.path,
       rowsField: pagination.rowsField,
       isItem: isRecord,
-      fetchPage: ({ page, rows: pageSize }) => this.requestContract(contract, contract.query, {
+      fetchPage: ({ page, rows: pageSize }) => this.request(contract.query.path, contract.query.method, {
         [pagination.pageField]: {
           [pagination.pageNumberField]: page,
           [pagination.pageSizeField]: pageSize
@@ -144,7 +144,7 @@ export class ResourceClient {
         ...(options.quickSearchProperties === undefined
           ? {}
           : { quickSearchProperties: options.quickSearchProperties })
-      })
+      }, undefined, contract.service)
     })) {
       rows.push(...pageRows);
     }
@@ -174,7 +174,7 @@ export class ResourceClient {
     if (pagination.pageSize !== EADP_PAGE_SIZE || pagination.startPage !== 1) {
       throw new CliError(`资源契约 ${contract.id} 的 EADP 分页必须从第 1 页开始且每页 500 条`);
     }
-    const data = await this.requestContract(contract, contract.query, {
+    const data = await this.request(contract.query.path, contract.query.method, {
       [pagination.pageField]: {
         [pagination.pageNumberField]: 1,
         [pagination.pageSizeField]: EADP_PAGE_SIZE
@@ -187,7 +187,7 @@ export class ResourceClient {
       ...(options.quickSearchProperties === undefined
         ? {}
         : { quickSearchProperties: options.quickSearchProperties })
-    });
+    }, undefined, contract.service);
     const page = parseEadpPage(data, contract.query.path, isRecord, pagination.rowsField);
     return { count: page.records, summaryInfo: page.summaryInfo };
   }
@@ -219,11 +219,12 @@ export class ResourceClient {
           break;
       }
     }
-    const data = await this.requestContract(
-      contract,
-      { path, method: detail.method },
+    const data = await this.request(
+      path,
+      detail.method,
       Object.keys(body).length === 0 ? undefined : body,
-      Object.keys(query).length === 0 ? undefined : query
+      Object.keys(query).length === 0 ? undefined : query,
+      contract.service
     );
     if (data === null || data === undefined) return null;
     if (!isRecord(data)) throw new CliError(`${detail.path} 返回的资源明细格式无效`);
@@ -238,7 +239,13 @@ export class ResourceClient {
     if (!contract.save) {
       throw new CliError(`资源 ${contract.id} 未声明保存接口`);
     }
-    const data = await this.requestContract(contract, contract.save, payload);
+    const data = await this.request(
+      contract.save.path,
+      contract.save.method,
+      payload,
+      undefined,
+      contract.service
+    );
     if (!isRecord(data) || (typeof data.id !== "string" && typeof data.id !== "number")) {
       throw new CliError(`${contract.save.path} 未返回有效 ID`);
     }
@@ -257,11 +264,12 @@ export class ResourceClient {
     const path = deletion.remove.idPlacement === "path"
       ? deletion.remove.path.replace("{id}", encodeURIComponent(entityId))
       : deletion.remove.path;
-    await this.requestContract(
-      contract,
-      { path, method: deletion.remove.method },
+    await this.request(
+      path,
+      deletion.remove.method,
       deletion.remove.idPlacement === "body" ? values : undefined,
-      deletion.remove.idPlacement === "query" ? { [deletion.remove.idField]: [entityId] } : undefined
+      deletion.remove.idPlacement === "query" ? { [deletion.remove.idField]: [entityId] } : undefined,
+      contract.service
     );
     this.findAllCache.clear();
   }
@@ -274,11 +282,12 @@ export class ResourceClient {
     const deletion = contract.deletion;
     if (!deletion) throw new CliError(`资源 ${contract.id} 未声明删除契约`);
     const values = { [deletion.lookup.idField]: entityId };
-    const data = await this.requestContract(
-      contract,
-      deletion.lookup,
+    const data = await this.request(
+      deletion.lookup.path,
+      deletion.lookup.method,
       deletion.lookup.idPlacement === "body" ? values : undefined,
-      deletion.lookup.idPlacement === "query" ? { [deletion.lookup.idField]: [entityId] } : undefined
+      deletion.lookup.idPlacement === "query" ? { [deletion.lookup.idField]: [entityId] } : undefined,
+      contract.service
     );
     if (data === null || data === undefined) return null;
     if (!isRecord(data)) throw new CliError(`${deletion.lookup.path} 返回格式无效`);
@@ -292,7 +301,13 @@ export class ResourceClient {
   ): Promise<ResourceRecord> {
     const deletion = contract.deletion;
     if (!deletion) throw new CliError(`资源 ${contract.id} 未声明删除契约`);
-    const data = await this.requestContract(contract, deletion.restore, payload);
+    const data = await this.request(
+      deletion.restore.path,
+      deletion.restore.method,
+      payload,
+      undefined,
+      contract.service
+    );
     if (!isRecord(data) || (typeof data.id !== "string" && typeof data.id !== "number")) {
       throw new CliError(`${deletion.restore.path} 未返回有效 ID`);
     }
@@ -312,7 +327,7 @@ export class ResourceClient {
     return iteratePages({
       endpoint,
       isItem: isRecord,
-      fetchPage: (pageInfo) => this.call(endpoint, "POST", {
+      fetchPage: (pageInfo) => this.request(endpoint, "POST", {
         pageInfo,
         filters: options.filters ?? [],
         sortOrders: [],
@@ -333,7 +348,7 @@ export class ResourceClient {
     if (cached) {
       return cached;
     }
-    const data = await this.call(`${resource}/findAll`, "GET");
+    const data = await this.request(`${resource}/findAll`, "GET");
     if (!Array.isArray(data)) {
       throw new CliError(`${resource}/findAll 返回格式无效`);
     }
@@ -349,45 +364,12 @@ export class ResourceClient {
     body?: unknown,
     query?: Record<string, string[]>
   ): Promise<unknown> {
-    const relativePath = path.replace(/^\/+/, "");
-    if (!relativePath || relativePath.includes("..") || /[?#]/.test(relativePath)) {
-      throw new CliError(`资源接口路径无效：${path}`);
-    }
-    const result = await sendRequest({
-      baseUrl: this.options.baseUrl,
-      token: this.options.token,
-      authorization: this.options.authorization,
-      method,
-      path: `/api-gateway/${this.options.service}/${relativePath}`,
-      ...(body === undefined ? {} : { body }),
-      ...(query === undefined ? {} : { query }),
-      ...(this.options.timeoutMs === undefined
-        ? {}
-        : { timeoutMs: this.options.timeoutMs })
-    });
-    const envelope = result.data;
-    if (!isRecord(envelope)) {
-      throw new CliError(`资源接口返回格式无效：${relativePath}`);
-    }
-    if (envelope.success !== true) {
-      const message = typeof envelope.message === "string" && envelope.message.trim() !== ""
-        ? envelope.message
-        : "服务端未返回错误信息";
-      throw new CliError(
-        `资源接口调用失败：${relativePath}：${message}`,
-        1,
-        { code: "EADP_REQUEST_FAILED" }
-      );
-    }
-    if (!("data" in envelope)) {
-      throw new CliError(`资源接口返回格式无效：${relativePath} 缺少 data`);
-    }
-    return envelope.data;
+    return this.request(path, method, body, query);
   }
 
   /** Read one Basic resource by its backend-supported business code. */
   async findByCode(resource: string, code: string): Promise<ResourceRecord | null> {
-    const data = await this.call(
+    const data = await this.request(
       `${resource}/findByCode`,
       "GET",
       undefined,
@@ -401,7 +383,7 @@ export class ResourceClient {
   }
 
   async save(resource: string, payload: ResourceRecord): Promise<ResourceRecord> {
-    const data = await this.call(`${resource}/save`, "POST", payload);
+    const data = await this.request(`${resource}/save`, "POST", payload);
     if (!isRecord(data) || typeof data.id !== "string") {
       throw new CliError(`${resource}/save 未返回有效 ID`);
     }
@@ -414,7 +396,7 @@ export class ResourceClient {
   }
 
   async getTree(resource: string): Promise<ResourceRecord[]> {
-    const data = await this.call(`${resource}/getMenuTree`, "GET");
+    const data = await this.request(`${resource}/getMenuTree`, "GET");
     if (!Array.isArray(data) || !data.every(isRecord)) {
       throw new CliError(`${resource}/getMenuTree 返回格式无效`);
     }
@@ -422,7 +404,7 @@ export class ResourceClient {
   }
 
   async move(resource: string, nodeId: string, targetId: string): Promise<void> {
-    await this.call(`${resource}/move`, "POST", {
+    await this.request(`${resource}/move`, "POST", {
       nodeId,
       targetId,
       moveType: "ACROSS_LEVEL"
@@ -433,7 +415,7 @@ export class ResourceClient {
     resource: "conEntityPage" | "conEntityInterface",
     parentId: string
   ): Promise<ResourceRecord[]> {
-    const data = await this.call(
+    const data = await this.request(
       `${resource}/getChildrenFromParentId`,
       "GET",
       undefined,
@@ -451,58 +433,47 @@ export class ResourceClient {
     childIds: string[]
   ): Promise<void> {
     if (childIds.length === 0) return;
-    await this.call(`${resource}/insertRelations`, "POST", { parentId, childIds });
+    await this.request(`${resource}/insertRelations`, "POST", { parentId, childIds });
   }
 
-  private async call(
+  /** Bind the environment credentials and timeout to one gateway request. */
+  private async transport(
     path: string,
     method: string,
     body?: unknown,
     query?: Record<string, string[]>
-  ): Promise<unknown> {
-    const result = await sendRequest({
+  ): Promise<ResponseResult> {
+    return sendRequest({
       baseUrl: this.options.baseUrl,
       token: this.options.token,
       authorization: this.options.authorization,
       method,
-      path: `/api-gateway/${this.options.service}/${path}`,
-      ...(body === undefined ? {} : { body }),
-      ...(query === undefined ? {} : { query }),
-      ...(this.options.timeoutMs === undefined
-        ? {}
-        : { timeoutMs: this.options.timeoutMs })
-    });
-    const envelope = result.data;
-    if (!isRecord(envelope) || envelope.success !== true || !("data" in envelope)) {
-      throw new CliError(`资源接口返回格式无效：${path}`);
-    }
-    return envelope.data;
-  }
-
-  private async requestContract(
-    contract: ResourceContract,
-    endpoint: { path: string; method: string },
-    body?: unknown,
-    query?: Record<string, string[]>
-  ): Promise<unknown> {
-    const path = endpoint.path.startsWith("/api-gateway/")
-      ? endpoint.path
-      : `/api-gateway/${contract.service}/${endpoint.path.replace(/^\/+/, "")}`;
-    const result = await sendRequest({
-      baseUrl: this.options.baseUrl,
-      token: this.options.token,
-      authorization: this.options.authorization,
-      method: endpoint.method,
       path,
       ...(body === undefined ? {} : { body }),
       ...(query === undefined ? {} : { query }),
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs })
     });
-    const envelope = result.data;
-    if (!isRecord(envelope) || envelope.success !== true || !("data" in envelope)) {
-      throw new CliError(`资源接口返回格式无效：${endpoint.path}`);
+  }
+
+  /** Apply the same path and envelope rules to domain and contract requests. */
+  private async request(
+    path: string,
+    method: string,
+    body?: unknown,
+    query?: Record<string, string[]>,
+    service = this.options.service
+  ): Promise<unknown> {
+    const relativePath = path.replace(/^\/+/, "");
+    if (!relativePath || relativePath.includes("..") || /[?#]/.test(relativePath)) {
+      throw new CliError(`资源接口路径无效：${path}`);
     }
-    return envelope.data;
+    const result = await this.transport(
+      `/api-gateway/${service}/${relativePath}`,
+      method,
+      body,
+      query
+    );
+    return unwrapEnvelope(result.data, relativePath);
   }
 }
 
@@ -512,6 +483,14 @@ export function createResourceClient(options: ResourceClientOptions): ResourceCl
 
 export function isRecord(value: unknown): value is ResourceRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Validate the common EADP success envelope and return its payload. */
+function unwrapEnvelope(envelope: unknown, path: string): unknown {
+  if (!isRecord(envelope) || envelope.success !== true || !("data" in envelope)) {
+    throw new CliError(`资源接口返回格式无效：${path}`);
+  }
+  return envelope.data;
 }
 
 function extractRows(value: unknown, rowsField = "rows"): ResourceRecord[] {

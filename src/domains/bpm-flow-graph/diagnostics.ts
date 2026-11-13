@@ -1,6 +1,12 @@
 /** Public, stable diagnostics introduced for graph file workflows. */
 export const BPM_GRAPH_ERROR_CODES = [
   {
+    code: "GRAPH_COORDINATE_INVALID",
+    scope: "import.geometry",
+    meaning: "新增流程图存在缺失或非数值的节点 x/y，无法按设计器锚点生成准确连线",
+    fix: "为错误信息指出的节点补充有限数值的中心坐标；不要手工填写 startPoint/endPoint/pointsList"
+  },
+  {
     code: "GRAPH_IMPORT_VERIFY_FAILED",
     scope: "import.verify",
     meaning: "草稿写入已成功，但回读缺失、回读失败或内容与本地文件不同",

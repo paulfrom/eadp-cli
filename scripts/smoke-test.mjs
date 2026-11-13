@@ -12,6 +12,7 @@ const environment = {
   WORKBUDDY_HOME: join(configurationDirectory, "workbuddy"),
   CLAUDE_HOME: join(configurationDirectory, "claude"),
   QODER_HOME: join(configurationDirectory, "qoder"),
+  CURSOR_HOME: join(configurationDirectory, "cursor"),
   EADP_SMOKE_TOKEN: "smoke-secret"
 };
 const smokeServer = await startSmokeServer();
@@ -127,10 +128,12 @@ try {
     !skillInstall.includes('"host": "workbuddy"') ||
     !skillInstall.includes('"host": "claude"') ||
     !skillInstall.includes('"host": "qoder"') ||
+    !skillInstall.includes('"host": "cursor"') ||
     !skillUpgrade.includes('"operation": "upgrade"') ||
     !skillUpgrade.includes('"host": "workbuddy"') ||
     !skillUpgrade.includes('"host": "claude"') ||
-    !skillUpgrade.includes('"host": "qoder"')
+    !skillUpgrade.includes('"host": "qoder"') ||
+    !skillUpgrade.includes('"host": "cursor"')
   ) {
     throw new Error("Skill 安装和升级烟雾测试失败");
   }
@@ -159,6 +162,7 @@ try {
         workbuddyInstallable: true,
         claudeInstallable: true,
         qoderInstallable: true,
+        cursorInstallable: true,
         tokenNotExposed: true
       },
       null,

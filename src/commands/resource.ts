@@ -3,17 +3,11 @@ import { join, resolve } from "node:path";
 import { resolveEnvironment, type ResolvedEnvironment } from "../config/resolve.js";
 import type { EadpConfig } from "../config/schema.js";
 import { ConfigStore } from "../config/store.js";
-import {
-  CliError,
-  cliErrorDetails,
-  errorMessage,
-  type CliErrorIssue
-} from "../errors.js";
+import { CliError, type CliErrorIssue } from "../errors.js";
 import { getRuntimeOptions, type RuntimeOptions } from "../runtime-options.js";
 import { formatCompactNdjson, printValue, readJsonInput } from "../io.js";
 import { cliVersion } from "../version.js";
-import { OperationRecorder } from "../operations/recorder.js";
-import { OperationLogStore } from "../operations/store.js";
+import { executeOperation } from "../operations/execute.js";
 import { ResourceClient, createResourceClient, type ResourceFilter, type ResourceRecord } from "../resource/core/client.js";
 import {
   builtInResourceCatalog,
@@ -349,11 +343,11 @@ export function registerResourceCommands(
       if (!isRecordOrArray(input)) throw new CliError("--data 必须是 JSON 对象或对象数组");
       const runtime = getRuntimeOptions(root);
       const apply = options.apply === true;
-      const result = await executeResourceChangeAction({
+      const result = await executeOperation({
         apply,
         operationStoreDirectory: store.directory,
         command: `eadp resource write ${contract.id}`,
-        targetEnvironment: environment.name
+        environment: environment.name
       }, async (recorder) => {
         return loaded.engine.write(
           contract,
@@ -430,11 +424,11 @@ export function registerResourceCommands(
       }
       const selectors = parseSelectOptions(contract, options.select ?? []);
       const apply = options.apply === true;
-      const result = await executeResourceChangeAction({
+      const result = await executeOperation({
         apply,
         operationStoreDirectory: store.directory,
         command: `eadp resource sync ${contract.id}`,
-        targetEnvironment: target.name
+        environment: target.name
       }, async (recorder) => {
         return loaded.engine.sync(
           contract,
@@ -938,33 +932,6 @@ function sanitizeResourceOutput(
   return handler.sanitizeOutput ? handler.sanitizeOutput(value) : value;
 }
 
-/** One operation lifecycle for ordinary resources and behavior extensions. */
-async function executeResourceChangeAction<T extends object>(
-  options: {
-    apply: boolean;
-    operationStoreDirectory: string;
-    command: string;
-    targetEnvironment: string;
-  },
-  action: (recorder: OperationRecorder | undefined) => Promise<T>
-): Promise<T & { operationId?: string }> {
-  const recorder = options.apply
-    ? new OperationRecorder(
-        new OperationLogStore(options.operationStoreDirectory),
-        options.command,
-        options.targetEnvironment
-      )
-    : undefined;
-  try {
-    const result = await action(recorder);
-    const operationId = await recorder?.complete();
-    return operationId ? { ...result, operationId } : result;
-  } catch (error) {
-    await recorder?.fail(error);
-    throw operationError(error, recorder);
-  }
-}
-
 function assertCapability(
   contract: ResourceContract,
   capability: ResourceAction
@@ -976,14 +943,6 @@ function assertCapability(
       { code: "CAPABILITY_MISSING", candidates: contract.capabilities, requiredInput: "action" }
     );
   }
-}
-
-function operationError(error: unknown, recorder: OperationRecorder | undefined): CliError {
-  const suffix = recorder?.hasActions
-    ? `；可使用 operation-id ${recorder.operationId} 回滚已新增记录`
-    : "";
-  const details = error instanceof CliError ? cliErrorDetails(error) : { code: "CLI_ERROR" as const };
-  return new CliError(`${errorMessage(error)}${suffix}`, 1, details);
 }
 
 function parseFilter(source: string): ResourceFilter {

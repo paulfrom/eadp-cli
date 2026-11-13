@@ -100,27 +100,7 @@ const manifestSchema = z.object({
   rollback: rollbackSchema.optional(),
   dependencies: z.array(z.string().min(1)).optional(),
   deletion: deletionSchema.optional()
-}).strict().superRefine((manifest, context) => {
-  if (manifest.read === "paged" && !manifest.pagination) {
-    context.addIssue({ code: "custom", message: "read=paged 时必须声明 pagination" });
-  }
-  if (manifest.read === "findAll" && manifest.pagination) {
-    context.addIssue({ code: "custom", message: "read=findAll 时不得声明 pagination" });
-  }
-  const sensitive = new Set(manifest.sensitiveFields ?? []);
-  if (manifest.capabilities.some((capability) => capability !== "query" && capability !== "detail") && sensitive.size > 0) {
-    context.addIssue({
-      code: "custom",
-      message: "外部契约包含敏感字段时只能声明 query/detail；通用变更计划和操作日志不承载秘密字段"
-    });
-  }
-  if (manifest.capabilities.includes("detail") !== (manifest.detail !== undefined)) {
-    context.addIssue({ code: "custom", message: "detail 能力与明细接口声明必须同时存在" });
-  }
-  if (manifest.capabilities.includes("write") && manifest.identityFields.length === 0) {
-    context.addIssue({ code: "custom", message: "write 能力必须声明业务唯一键" });
-  }
-});
+}).strict();
 
 export type ResourceContractManifest = z.infer<typeof manifestSchema>;
 

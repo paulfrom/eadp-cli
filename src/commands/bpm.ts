@@ -8,7 +8,6 @@ import {
   selectBpmFlow
 } from "../domains/bpm/discovery.js";
 import {
-  applyGraphImport,
   diffGraphDrafts,
   exportGraphDrafts,
   planGraphImport,
@@ -20,6 +19,7 @@ import {
   verifyGraphImport,
   writeGraphDraftFile
 } from "../domains/bpm-flow-graph/draft.js";
+import { writeGraphDrafts } from "../domains/bpm-flow-graph/transfer.js";
 import { BPM_GRAPH_GUIDE } from "../domains/bpm-flow-graph/guide.js";
 import { BPM_GRAPH_ERROR_CODES } from "../domains/bpm-flow-graph/diagnostics.js";
 import {
@@ -52,8 +52,7 @@ import { assertTenantScope } from "../tenant.js";
 import type { ConfigStore } from "../config/store.js";
 import { resolveEnvironment, type ResolvedEnvironment } from "../config/resolve.js";
 import { printValue } from "../io.js";
-import { OperationRecorder } from "../operations/recorder.js";
-import { OperationLogStore } from "../operations/store.js";
+import { executeOperation } from "../operations/execute.js";
 import { getRuntimeOptions } from "../runtime-options.js";
 import { CliError, cliErrorDetails } from "../errors.js";
 
@@ -134,23 +133,20 @@ BPM 回调和 startDefaultFlow 均为可选，真实回调仅用于生成集成�
       const requestedEntityCode = resolveBpmEntityCode(options.flow, remote);
       const definition = await discoverBpmProject(options.project, requestedEntityCode);
       const flow = selectBpmFlow(definition, options.flow, remote);
-      const recorder = options.apply
-        ? new OperationRecorder(
-            new OperationLogStore(store.directory),
-            "eadp bpm configure",
-            resolved.name
-          )
-        : undefined;
-      const result = await configureBpmProject({
+      const result = await executeOperation({
+        apply: options.apply === true,
+        operationStoreDirectory: store.directory,
+        command: "eadp bpm configure",
+        environment: resolved.name
+      }, async (recorder) => configureBpmProject({
         client,
         definition,
         flows: [flow],
         environment: resolved.name,
         apply: options.apply === true,
         ...(recorder ? { recorder } : {})
-      });
-      const operationId = await recorder?.complete();
-      printValue(operationId ? { ...result, operationId } : result, runtime.compact);
+      }));
+      printValue(result, runtime.compact);
     });
 
   const graph = bpm
@@ -487,6 +483,7 @@ process.startUEL 或连线的 uel 字段。字符串字面量中的同名文本�
     .option("--strict", "设计器无法保存的图（designIssues）也拒绝导入")
     .addHelpText("after", `
 --apply 仍只调用 saveOrDeploy(deploy=false)，不会发布。
+文件导入按设计器真实锚点重新生成 startPoint/endPoint/pointsList；跨环境 resource sync 原样保留。
 write 与 verify 独立输出 status/exitCode：回读失败时 write.status 仍为 success，
 verify 输出回读节点/边数和本地差异摘要，命令退出码为 2；写入失败时 verify=skipped。`)
     .action(async (options: GraphImportOptions) => {
@@ -521,50 +518,48 @@ verify 输出回读节点/边数和本地差异摘要，命令退出码为 2；�
         }), runtime.compact);
         return;
       }
-      const recorder = new OperationRecorder(
-        new OperationLogStore(store.directory),
-        "eadp bpm graph import",
-        resolved.name
-      );
-      try {
-        await applyGraphImport(client, plan, recorder);
-      } catch (error) {
-        await recorder.fail(error);
-        if (error instanceof CliError) {
-          const details = cliErrorDetails(error);
-          throw new CliError(error.message, error.exitCode, {
-            ...details,
-            detail: {
-              write: { status: "failed", exitCode: error.exitCode },
-              verify: { status: "skipped", exitCode: error.exitCode },
-              server: details.detail
-            }
-          });
+      const executed = await executeOperation({
+        apply: true,
+        operationStoreDirectory: store.directory,
+        command: "eadp bpm graph import",
+        environment: resolved.name
+      }, async (recorder) => {
+        try {
+          await writeGraphDrafts(client, plan.flow, plan.changes, recorder);
+        } catch (error) {
+          if (error instanceof CliError) {
+            const details = cliErrorDetails(error);
+            throw new CliError(error.message, error.exitCode, {
+              ...details,
+              detail: {
+                write: { status: "failed", exitCode: error.exitCode },
+                verify: { status: "skipped", exitCode: error.exitCode },
+                server: details.detail
+              }
+            });
+          }
+          throw error;
         }
-        throw error;
-      }
-      // Writing and verification are deliberately separate operation states:
-      // a read-back mismatch must never turn an already successful draft write
-      // into a reported write failure.
-      const operationId = await recorder.complete();
-      const written = plan.changes.filter((change) =>
-        change.action === "create" || change.action === "update"
-      ).length;
-      const verification = await verifyGraphImport(client, plan);
-      process.exitCode = verification.verified ? 0 : 2;
-      printValue(sanitizeImportOutput({
-        ...result,
-        applied: written > 0,
-        verified: verification.verified,
-        write: { status: written > 0 ? "success" : "skipped", exitCode: 0, written },
-        verify: {
-          status: verification.verified ? "success" : "failed",
-          code: verification.verified ? undefined : "GRAPH_IMPORT_VERIFY_FAILED",
-          exitCode: verification.verified ? 0 : 2,
-          ...verification
-        },
-        ...(operationId === undefined ? {} : { operationId })
-      }), runtime.compact);
+        // Read-back mismatch does not turn a successful draft write into a write failure.
+        const written = plan.changes.filter((change) =>
+          change.action === "create" || change.action === "update"
+        ).length;
+        const verification = await verifyGraphImport(client, plan);
+        return {
+          ...result,
+          applied: written > 0,
+          verified: verification.verified,
+          write: { status: written > 0 ? "success" : "skipped", exitCode: 0, written },
+          verify: {
+            status: verification.verified ? "success" : "failed",
+            code: verification.verified ? undefined : "GRAPH_IMPORT_VERIFY_FAILED",
+            exitCode: verification.verified ? 0 : 2,
+            ...verification
+          }
+        };
+      });
+      process.exitCode = executed.verified ? 0 : 2;
+      printValue(sanitizeImportOutput(executed), runtime.compact);
     });
 }
 

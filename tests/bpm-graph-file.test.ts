@@ -276,6 +276,11 @@ describe("bpm graph 文件通道", () => {
     expect(text).toContain("修改并重审");
     expect(text).toContain("CONDITION_LABEL_MISSING");
     expect(text).toContain("GRAPH_IMPORT_VERIFY_FAILED");
+    expect(text).toContain("GRAPH_COORDINATE_INVALID");
+    expect(output.edgeGeometry).toMatchObject({
+      scope: expect.stringContaining("原样保留"),
+      output: expect.stringContaining("startPoint/endPoint/pointsList")
+    });
     expect(output.goldenSample).toMatchObject({
       file: { kind: "eadp.bpm.graph.v1" },
       requiredReplacements: expect.any(Array)
@@ -357,6 +362,14 @@ describe("bpm graph 文件通道", () => {
     const config = task.nodeConfig as RecordValue;
     expect((config.normal as RecordValue).id).toBe("target-page");
     expect((config.executor as RecordValue[])[0]).toMatchObject({ ids: "target-user" });
+    const startEdge = (((process.nodes as RecordValue).StartEvent_1 as RecordValue)
+      .target as RecordValue[])[0]!;
+    expect(startEdge.startPoint).toEqual({ x: 115, y: 100 });
+    expect(startEdge.endPoint).toEqual({ x: 235, y: 100 });
+    expect(startEdge.pointsList).toEqual([{ x: 115, y: 100 }, { x: 235, y: 100 }]);
+    const endEdge = (task.target as RecordValue[])[0]!;
+    expect(endEdge.startPoint).toEqual({ x: 365, y: 100 });
+    expect(endEdge.endPoint).toEqual({ x: 485, y: 100 });
 
     const second = JSON.parse(await runCommand(fixture.program(), [
       "bpm", "graph", "import", "--env", "target", "--flow", "TBS_PROJECT",

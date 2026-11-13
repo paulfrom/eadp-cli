@@ -9,7 +9,7 @@ import { getRuntimeOptions } from "../runtime-options.js";
 
 const skillNames = ["eadp-operator", "eadp-resource-contract"] as const;
 type SkillName = typeof skillNames[number];
-type SkillHost = "codex" | "workbuddy" | "claude" | "qoder";
+type SkillHost = "codex" | "workbuddy" | "claude" | "qoder" | "cursor";
 
 interface SkillTarget {
   host: SkillHost;
@@ -26,7 +26,7 @@ const bundledSkillsRoot = resolve(
 export function registerSkillCommands(program: Command): void {
   const skill = program
     .command("skill")
-    .description("为 Codex、WorkBuddy、Claude 和 Qoder 安装或升级 EADP AI Skill");
+    .description("为 Codex、WorkBuddy、Claude、Qoder 和 Cursor 安装或升级 EADP AI Skill");
 
   skill
     .command("install")
@@ -109,7 +109,8 @@ async function resolveSkillTargets(): Promise<SkillTarget[]> {
   }> = [
     { host: "workbuddy", environment: "WORKBUDDY_HOME", defaultDirectory: ".workbuddy" },
     { host: "claude", environment: "CLAUDE_HOME", defaultDirectory: ".claude" },
-    { host: "qoder", environment: "QODER_HOME", defaultDirectory: ".qoder" }
+    { host: "qoder", environment: "QODER_HOME", defaultDirectory: ".qoder" },
+    { host: "cursor", environment: "CURSOR_HOME", defaultDirectory: ".cursor" }
   ];
   for (const item of optionalHosts) {
     const configuredRoot = process.env[item.environment];

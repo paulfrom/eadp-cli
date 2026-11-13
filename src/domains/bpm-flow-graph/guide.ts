@@ -2,7 +2,7 @@ import { BPM_GRAPH_ERROR_CODES } from "./diagnostics.js";
 import { BPM_GRAPH_GOLDEN_SAMPLE, GOLDEN_SAMPLE_REPLACEMENTS } from "./golden.js";
 
 /** Versioned, CLI-local best practices for designing a graph from business facts. */
-export const BPM_GRAPH_GUIDE_VERSION = "2026-11-05";
+export const BPM_GRAPH_GUIDE_VERSION = "2026-11-12";
 
 export const BPM_GRAPH_GUIDE = {
   kind: "eadp.bpm.graph.guide.v1",
@@ -221,6 +221,22 @@ export const BPM_GRAPH_GUIDE = {
     "StartEvent 恰好一个且至少一条出口；每个普通节点有出入口；EndEvent 至少一个且没有出口。",
     "节点显示名不是执行人绑定依据；执行人必须读取并确认 executor 配置。"
   ],
+  edgeGeometry: {
+    scope: "仅 bpm graph import 处理独立业务输入时生成；resource sync bpm-flow-graph 与 bpm-migration 原样保留源端坐标。",
+    input: "AI 只提供规范化业务连线和节点中心 x/y，不直接构造原始 defJson，不复制其他图的连线坐标。",
+    output: "导入确定性覆盖 startPoint/endPoint/pointsList 并移除旧锚点 ID；坐标参与重复导入比较与写后回查。",
+    anchors: {
+      event: "半径 15，四向锚点位于圆周。",
+      task: "宽 130、高 40，四向锚点位于外框中点。",
+      gateway: "right=(22,-10)、bottom=(0,35)、left=(-22,-10)、top=(0,-33)。"
+    },
+    routing: [
+      "source.x < target.x：右锚点到左锚点，水平离开 30px 后使用正交折线。",
+      "source.x > target.x：source.y >= target.y 时使用下方锚点，否则使用上方锚点，垂直离开 30px。",
+      "source.x = target.x：向下使用源下到目标上，向上使用源上到目标下。",
+      "删除共线冗余拐点；所有节点 x/y 必须是有限数值。"
+    ]
+  },
   acceptance: [
     "为每种代表性业务输入列出预期经过节点和跳过节点，并与生成图逐条核对。",
     "覆盖条件为空、未命中默认值、阈值以下/等于/以上，以及多个条件同时成立的情况。",

@@ -13,7 +13,8 @@ const targets = [{ host: "codex", root: codexRoot }];
 const optionalHosts = [
   { host: "workbuddy", environment: "WORKBUDDY_HOME", defaultDirectory: ".workbuddy" },
   { host: "claude", environment: "CLAUDE_HOME", defaultDirectory: ".claude" },
-  { host: "qoder", environment: "QODER_HOME", defaultDirectory: ".qoder" }
+  { host: "qoder", environment: "QODER_HOME", defaultDirectory: ".qoder" },
+  { host: "cursor", environment: "CURSOR_HOME", defaultDirectory: ".cursor" }
 ];
 for (const item of optionalHosts) {
   const configuredRoot = process.env[item.environment];

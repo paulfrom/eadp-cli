@@ -2,6 +2,7 @@
  * 资源契约声明与通用引擎单元测试：注册校验、阶段钩子、change-set 信封。
  */
 import { describe, expect, it } from "vitest";
+import { EADP_PAGE_SIZE } from "../src/http/pagination.js";
 import { createResourceRegistry, type ResourceContract } from "../src/resource/core/contracts.js";
 import {
   getResourceContract,
@@ -87,6 +88,24 @@ describe("声明式资源契约：注册校验", () => {
         restore: { path: "demo/save", method: "POST" }
       }
     })])).toThrow("删除服务必须与资源服务一致");
+  });
+
+  it("write 能力与分页声明的语义规则统一在核心校验", () => {
+    expect(() => createResourceRegistry([base({
+      capabilities: ["query", "write"],
+      identityFields: []
+    })])).toThrow("声明 write 能力但缺少业务唯一键");
+    expect(() => createResourceRegistry([base({
+      pagination: {
+        pageField: "pageInfo",
+        pageNumberField: "page",
+        pageSizeField: "rows",
+        startPage: 1,
+        rowsField: "rows",
+        pageSize: EADP_PAGE_SIZE,
+        totalSemantics: "pages"
+      }
+    })])).toThrow("未使用分页读取但声明了分页契约");
   });
 
   it("detail 能力必须与明细接口声明一致", () => {

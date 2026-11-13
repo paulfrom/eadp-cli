@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendRequest } from "../src/http/client.js";
 import { renderCliError } from "../src/errors.js";
 import { resolveEnvironment } from "../src/config/resolve.js";
+import { createResourceClient } from "../src/resource/core/client.js";
+import type { ResourceContract } from "../src/resource/core/contracts.js";
 import {
   cleanupAll,
   createFixture,
@@ -257,6 +259,64 @@ describe("sendRequest：统一 HTTP 客户端", () => {
     } finally {
       fetch.mockRestore();
     }
+  });
+});
+
+describe("ResourceClient：统一资源传输", () => {
+  it("invoke、领域读取与契约读取共用 envelope 校验和服务路径构造", async () => {
+    const server = createMockServer();
+    trackServer(server);
+    for (const path of [
+      "/api-gateway/sei-basic/feature/findAll",
+      "/api-gateway/sei-contract/demo/findAll"
+    ]) {
+      server.onRequest("GET", path, (context) => {
+        context.raw({ success: true });
+      });
+    }
+    const client = createResourceClient({
+      baseUrl: await server.start(),
+      service: "sei-basic"
+    });
+    const contract = {
+      service: "sei-contract",
+      read: "findAll",
+      query: { path: "demo/findAll", method: "GET" }
+    } as ResourceContract;
+
+    await expect(client.invoke("feature/findAll", "GET"))
+      .rejects.toThrow("资源接口返回格式无效：feature/findAll");
+    await expect(client.findAll("feature"))
+      .rejects.toThrow("资源接口返回格式无效：feature/findAll");
+    await expect(client.queryContract(contract))
+      .rejects.toThrow("资源接口返回格式无效：demo/findAll");
+    expect(server.requests.map((request) => request.path)).toEqual([
+      "/api-gateway/sei-basic/feature/findAll",
+      "/api-gateway/sei-basic/feature/findAll",
+      "/api-gateway/sei-contract/demo/findAll"
+    ]);
+  });
+
+  it("三类入口都在远端请求前拒绝非法路径", async () => {
+    const server = createMockServer();
+    trackServer(server);
+    const client = createResourceClient({
+      baseUrl: await server.start(),
+      service: "sei-basic"
+    });
+    const contract = {
+      service: "sei-basic",
+      read: "findAll",
+      query: { path: "../demo/findAll", method: "GET" }
+    } as ResourceContract;
+
+    await expect(client.invoke("feature/findAll?secret=true", "GET"))
+      .rejects.toThrow("资源接口路径无效");
+    await expect(client.findAll("../feature"))
+      .rejects.toThrow("资源接口路径无效");
+    await expect(client.queryContract(contract))
+      .rejects.toThrow("资源接口路径无效");
+    expect(server.requests).toHaveLength(0);
   });
 });
 

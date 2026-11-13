@@ -540,6 +540,32 @@ describe("bpm-flow-graph：目标草稿迁移", () => {
     expect((stored.process as RecordValue).id).toBe("BPM_def-1");
   });
 
+  it("迁移原样保留源端连线坐标，不套用新增图规则", async () => {
+    const { fixture, source, target } = await setup();
+    const graph = sourceGraph();
+    const nodes = (graph.process as RecordValue).nodes as RecordValue;
+    const edge = ((nodes.StartEvent_1 as RecordValue).target as RecordValue[])[0]!;
+    edge.startPoint = { x: 111, y: 222 };
+    edge.endPoint = { x: 333, y: 444 };
+    edge.pointsList = [
+      { x: 111, y: 222 },
+      { x: 222, y: 333 },
+      { x: 333, y: 444 }
+    ];
+    replaceSourceGraph(source, graph);
+
+    const applied = JSON.parse(await runCommand(fixture.program(), migrationArgs(true))) as {
+      verified: boolean;
+    };
+    expect(applied.verified).toBe(true);
+    const saved = JSON.parse(String(target.saveCalls[0]!.defJson)) as RecordValue;
+    const savedNodes = (saved.process as RecordValue).nodes as RecordValue;
+    const savedEdge = ((savedNodes.StartEvent_1 as RecordValue).target as RecordValue[])[0]!;
+    expect(savedEdge.startPoint).toEqual(edge.startPoint);
+    expect(savedEdge.endPoint).toEqual(edge.endPoint);
+    expect(savedEdge.pointsList).toEqual(edge.pointsList);
+  });
+
   it("源图缺 orgCode 时按 orgId 反查", async () => {
     const { fixture, source, target } = await setup();
     const graph = sourceGraph();

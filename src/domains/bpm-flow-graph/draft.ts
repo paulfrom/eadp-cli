@@ -1,6 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { CliError } from "../../errors.js";
-import type { OperationRecorder } from "../../operations/recorder.js";
 import type { ResourceClient, ResourceRecord } from "../../resource/core/client.js";
 import {
   DependencyResolutionError,
@@ -18,9 +17,9 @@ import {
   type ConditionProperty
 } from "./conditions.js";
 import { hydrate, stableStringify, toCanonical } from "./graph.js";
+import { withDesignerEdgeGeometry } from "./edge-geometry.js";
 import { graphReferences } from "./references.js";
-import { readFlowDesign } from "./service.js";
-import { mapGraphServerError } from "./server-errors.js";
+import { planGraphDraft, readFlowDesign, verifyGraphDrafts } from "./transfer.js";
 import { diffCanonicalGraphs, graphSize, type CanonicalGraphDiff, type GraphSize } from "./diff.js";
 
 export const GRAPH_DRAFT_KIND = "eadp.bpm.graph.v1" as const;
@@ -495,7 +494,7 @@ export async function planGraphImport(
   const conditions = await loadFlowConditionProperties(client, refs, flow);
   const expressionCache: ConditionExpressionValidationCache = new Map();
   for (const draft of file.graphs) {
-    const canonical = stableStringify(draft.graph);
+    const canonical = withDesignerEdgeGeometry(stableStringify(draft.graph));
     const verdict = inspectCanonicalGraph(canonical);
     const designIssues = [...verdict.designIssues];
     const warnings = [...verdict.warnings];
@@ -539,119 +538,26 @@ export async function planGraphImport(
       });
       continue;
     }
-    const matches = definitions.filter((definition) => sameText(definition.name, draft.name));
-    if (matches.length > 1) {
-      changes.push({
-        name: draft.name,
-        action: "blocked",
-        changedFields: [],
-        canonical,
-        blockingIssues: [{
-          resource: "defFlowDefinition",
-          field: "name",
-          reason: "ambiguous",
-          value: draft.name,
-          message: `目标流程类型 ${code} 下存在同名流程定义：${draft.name}`
-        }],
-        ...extra
-      });
-      continue;
-    }
-    const existing = matches[0];
-    if (existing) {
-      const definitionId = requiredText(existing.id, `目标流程定义 ${draft.name} 缺少 ID`);
-      const design = await readFlowDesign(client, definitionId);
-      const before = design?.defJson;
-      if (typeof before === "string" && before.trim() !== "") {
-        const beforeCanonical = await canonicalizeTarget(before, refs);
-        if (beforeCanonical === canonical) {
-          changes.push({
-            name: draft.name,
-            action: "unchanged",
-            changedFields: [],
-            canonical,
-            definitionId,
-            ...extra
-          });
-          continue;
-        }
-      }
-    }
-    const missingDependencies: MissingDependency[] = [];
-    let hydrated: string | undefined;
-    try {
-      hydrated = await hydrate(canonical, refs, {
-        flowTypeId,
-        ...(existing ? { targetDefinition: existing } : {})
-      });
-    } catch (error) {
-      collectIssues(error, blockingIssues, missingDependencies);
-    }
-    if (!hydrated) {
-      changes.push({
-        name: draft.name,
-        action: "blocked",
-        changedFields: [],
-        canonical,
-        blockingIssues,
-        missingDependencies,
-        ...extra
-      });
-      continue;
-    }
-    changes.push({
+    const transfer = await planGraphDraft(client, refs, {
+      flow: code,
+      flowTypeId,
+      definitions,
       name: draft.name,
-      action: existing ? "update" : "create",
-      changedFields: ["graph"],
+      canonical
+    });
+    changes.push({
+      name: transfer.name,
+      action: transfer.action,
+      changedFields: transfer.action === "create" || transfer.action === "update" ? ["graph"] : [],
       canonical,
-      hydrated,
-      ...(existing ? { definitionId: requiredText(existing.id, "目标流程定义缺少 ID") } : {}),
+      ...(transfer.hydrated === undefined ? {} : { hydrated: transfer.hydrated }),
+      ...(transfer.definitionId === undefined ? {} : { definitionId: transfer.definitionId }),
+      ...(transfer.blockingIssues === undefined ? {} : { blockingIssues: transfer.blockingIssues }),
+      ...(transfer.missingDependencies === undefined ? {} : { missingDependencies: transfer.missingDependencies }),
       ...extra
     });
   }
   return { flow: code, changes };
-}
-
-/** Apply a planned import; only drafts are written, never a publish. */
-export async function applyGraphImport(
-  client: ResourceClient,
-  plan: GraphImportPlan,
-  recorder?: OperationRecorder
-): Promise<void> {
-  for (const change of plan.changes) {
-    if (change.action !== "create" && change.action !== "update") continue;
-    if (!change.hydrated) throw new CliError(`流程图变更 ${change.name} 缺少待写入内容`);
-    let saved: unknown;
-    try {
-      saved = await client.invoke("defFlowVersion/saveOrDeploy", "POST", {
-        defJson: change.hydrated,
-        deploy: false
-      });
-    } catch (error) {
-      throw mapGraphServerError(error, change);
-    }
-    if (!isRecord(saved)) throw new CliError("defFlowVersion/saveOrDeploy 返回格式无效");
-    const definitionId = requiredText(saved.flowDefinitionId,
-      "defFlowVersion/saveOrDeploy 未返回 flowDefinitionId");
-    change.definitionId = definitionId;
-    if (change.action === "create" && recorder) {
-      await recorder.recordAction({
-        type: "create-entity",
-        service: "sei-bpm",
-        resource: "defFlowDefinition",
-        entityId: definitionId,
-        expected: { id: definitionId, name: change.name },
-        deleteMethod: "DELETE",
-        remove: {
-          path: "defFlowDefinition/delete/{id}",
-          method: "DELETE",
-          idField: "id",
-          idPlacement: "path"
-        },
-        tenantPolicy: "non-global"
-      });
-    }
-  }
 }
 
 export interface GraphVerificationEntry {
@@ -676,44 +582,30 @@ export async function verifyGraphImport(
   client: ResourceClient,
   plan: GraphImportPlan
 ): Promise<GraphVerificationReport> {
-  const refs = graphReferences(client);
+  const results = await verifyGraphDrafts(client, plan.flow, plan.changes);
+  const byName = new Map(results.map((result) => [result.name, result]));
   const graphs: GraphVerificationEntry[] = [];
   for (const change of plan.changes) {
     if (change.action === "blocked") continue;
-    const expected = graphSize(JSON.parse(change.canonical) as unknown);
+    const result = byName.get(change.name)!;
     const entry: GraphVerificationEntry = {
       name: change.name,
-      ...(change.definitionId === undefined ? {} : { definitionId: change.definitionId }),
-      verified: false,
-      expected,
+      ...(result.definitionId === undefined ? {} : { definitionId: result.definitionId }),
+      verified: result.verified,
+      expected: graphSize(JSON.parse(change.canonical) as unknown),
       actual: { nodes: 0, edges: 0 },
       differenceCount: 0,
       differences: []
     };
-    try {
-      if (!change.definitionId) throw new CliError("写入结果缺少 flowDefinitionId，无法回读");
-      const design = await readFlowDesign(client, change.definitionId);
-      const defJson = design?.defJson;
-      if (typeof defJson !== "string" || defJson.trim() === "") {
-        throw new CliError("回读结果没有 defJson 设计稿");
-      }
-      const actualCanonical = await canonicalizeTarget(defJson, refs);
-      const actualParsed = JSON.parse(actualCanonical) as unknown;
-      entry.actual = graphSize(actualParsed);
-      const diff = diffCanonicalGraphs(change.canonical, actualCanonical);
-      entry.differenceCount = diff.differenceCount;
-      entry.differences = diff.differences;
-      entry.verified = diff.equal;
-      if (!diff.equal) {
-        entry.error = `回读图与本地文件存在 ${diff.differenceCount} 处差异`;
-      }
-    } catch (error) {
-      entry.error = errorMessage(error);
-      if (entry.differenceCount === 0 && entry.differences.length === 0) {
-        const diff = diffCanonicalGraphs(change.canonical, "{}");
-        entry.differenceCount = diff.differenceCount;
-        entry.differences = diff.differences;
-      }
+    const actualCanonical = result.actualCanonical ?? "{}";
+    entry.actual = graphSize(JSON.parse(actualCanonical) as unknown);
+    const diff = diffCanonicalGraphs(change.canonical, actualCanonical);
+    entry.differenceCount = diff.differenceCount;
+    entry.differences = diff.differences;
+    if (result.error) {
+      entry.error = result.error;
+    } else if (!diff.equal) {
+      entry.error = `回读图与本地文件存在 ${diff.differenceCount} 处差异`;
     }
     graphs.push(entry);
   }
@@ -775,20 +667,6 @@ async function findFlowType(
   const flows = await refs.flowTypes();
   const matches = flows.filter((flow) => sameText(flow.code, flowCode));
   return matches.length === 1 ? matches[0] : undefined;
-}
-
-async function canonicalizeTarget(
-  defJson: string,
-  refs: ReturnType<typeof graphReferences>
-): Promise<string> {
-  try {
-    return await toCanonical(defJson, refs);
-  } catch (error) {
-    if (error instanceof RecordMappingError || error instanceof DependencyResolutionError) {
-      return defJson;
-    }
-    throw error;
-  }
 }
 
 function normalizeGraphValue(value: unknown, index: number): ResourceRecord {

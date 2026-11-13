@@ -134,7 +134,10 @@ Route only these domain intents away from ordinary resource actions:
   `conditions.expressionValidation.failed=0`. Use `expression --file` for a condition matrix,
   `resolve-executor --query` for unique Person/Position/PositionType binding, `layout --write --check`
   for local geometry, `export --trim` for business-only output, and `diff` for read-only file/remote
-  comparison. For independent input, never expand business types × approval stages into a flat graph.
+  comparison. Migration preserves source edge geometry unchanged; only independent `graph import`
+  regenerates designer-compatible `startPoint`/`endPoint`/`pointsList`. Supply business edges and node
+  center `x/y`; never hand-write raw `defJson` or copy stale edge coordinates. For independent input,
+  never expand business types × approval stages into a flat graph.
   Confirm the ordered stage skeleton, estimated node count, and rejection/re-entry policy before
   generating the full graph; unknown business types must not pass directly to a terminal state. Before
   `--apply`, require complete Chinese condition labels, zero business-matrix differences, reported

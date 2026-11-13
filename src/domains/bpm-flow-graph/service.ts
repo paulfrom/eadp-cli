@@ -16,9 +16,16 @@ import type {
 } from "../../resource/core/engine.js";
 import { selectFlow } from "../bpm/selection.js";
 import { inspectCanonicalGraph } from "./analysis.js";
-import { hydrate, toCanonical } from "./graph.js";
-import { graphReferences, type BpmGraphReferences } from "./references.js";
-import { mapGraphServerError } from "./server-errors.js";
+import { toCanonical } from "./graph.js";
+import { graphReferences } from "./references.js";
+import {
+  planGraphDraft,
+  readCanonicalGraphDraft,
+  readFlowDesign,
+  verifyGraphDrafts,
+  writeGraphDrafts,
+  type GraphTransferChange
+} from "./transfer.js";
 
 type RecordValue = Record<string, unknown>;
 
@@ -118,23 +125,17 @@ async function planFlowGraphs(
       continue;
     }
 
-    const beforeMatches = targetDefinitions.filter((definition) => sameText(definition.name, name));
-    if (beforeMatches.length > 1) {
-      changes.push(blockedChange(key, [{
-        resource: "defFlowDefinition",
-        field: "name",
-        reason: "ambiguous",
-        value: name,
-        message: `目标流程类型 ${flowCode} 下存在同名流程定义：${name}`
-      }]));
-      continue;
-    }
-    const targetDefinition = beforeMatches[0];
-    const before = targetDefinition
-      ? { flow: flowCode, name, graph: await readTargetGraph(context.targetClient, targetRefs, targetDefinition) }
-      : null;
-
+    let before: RecordValue | null = null;
     if (targetFlowDependency) {
+      const matches = targetDefinitions.filter((definition) => sameText(definition.name, name));
+      const targetDefinition = matches.length === 1 ? matches[0] : undefined;
+      before = targetDefinition
+        ? {
+            flow: flowCode,
+            name,
+            graph: await readCanonicalGraphDraft(context.targetClient, targetRefs, targetDefinition)
+          }
+        : null;
       changes.push(blockedChange(key, [], [targetFlowDependency], before));
       continue;
     }
@@ -145,44 +146,25 @@ async function planFlowGraphs(
       const sourceJson = designJson(sourceDesign, `源流程定义 ${name} 没有设计稿`);
       const graph = await toCanonical(sourceJson, sourceRefs);
       graphWarnings.push(...inspectCanonicalGraph(graph).warnings);
-      const beforeGraph = before && typeof before.graph === "string" ? before.graph : null;
-
-      if (beforeGraph !== null && graph === beforeGraph) {
-        changes.push({
-          key,
-          action: "unchanged",
-          changedFields: [],
-          before,
-          desired: { flow: flowCode, name, graph },
-          id: targetDefinition ? textValue(targetDefinition.id) ?? null : null
-        });
-        continue;
-      }
-
-      try {
-        await hydrate(graph, targetRefs, {
-          flowTypeId: requiredMappedText(targetFlow!.id, "目标流程类型缺少 ID"),
-          ...(targetDefinition ? { targetDefinition } : {})
-        });
-      } catch (error) {
-        if (error instanceof DependencyResolutionError) {
-          changes.push(blockedChange(key, [], error.missingDependencies, before));
-          continue;
-        }
-        if (error instanceof RecordMappingError) {
-          changes.push(blockedChange(key, error.blockingIssues, [], before));
-          continue;
-        }
-        throw error;
-      }
-
+      const transfer = await planGraphDraft(context.targetClient, targetRefs, {
+        flow: flowCode,
+        flowTypeId: requiredMappedText(targetFlow!.id, "目标流程类型缺少 ID"),
+        definitions: targetDefinitions,
+        name,
+        canonical: graph
+      });
+      before = transfer.definitionId
+        ? { flow: flowCode, name, graph: transfer.beforeGraph }
+        : null;
       changes.push({
         key,
-        action: targetDefinition ? "update" : "create",
-        changedFields: ["graph"],
+        action: transfer.action,
+        changedFields: transfer.action === "create" || transfer.action === "update" ? ["graph"] : [],
         before,
-        desired: { flow: flowCode, name, graph },
-        id: targetDefinition ? textValue(targetDefinition.id) ?? null : null
+        desired: transfer.action === "blocked" ? null : { flow: flowCode, name, graph },
+        id: transfer.definitionId ?? null,
+        ...(transfer.blockingIssues === undefined ? {} : { blockingIssues: transfer.blockingIssues }),
+        ...(transfer.missingDependencies === undefined ? {} : { missingDependencies: transfer.missingDependencies })
       });
     } catch (error) {
       if (error instanceof RecordMappingError) {
@@ -282,60 +264,21 @@ async function applyFlowGraphs(
   client: ResourceClient,
   context: ResourceApplyContext
 ): Promise<void> {
-  const refs = graphReferences(client);
-  for (const change of writable) {
-    if (change.action !== "create" && change.action !== "update") continue;
+  const drafts = writable.filter((change) => change.action === "create" || change.action === "update");
+  if (drafts.length === 0) return;
+  const flow = requiredField(drafts[0]!.desired ?? {}, "flow", `流程图变更 ${drafts[0]!.key} 缺少 flow`);
+  const transfers: GraphTransferChange[] = drafts.map((change) => {
     if (!change.desired) throw new CliError(`流程图变更 ${change.key} 缺少待写入数据`);
-    const flow = requiredField(change.desired, "flow", `流程图变更 ${change.key} 缺少 flow`);
-    const name = requiredField(change.desired, "name", `流程图变更 ${change.key} 缺少 name`);
-    const graph = requiredField(change.desired, "graph", `流程图变更 ${change.key} 缺少 graph`);
-    const targetFlow = await resolveTargetFlowType(refs, flow);
-    const flowTypeId = requiredField(targetFlow, "id", "目标流程类型缺少 ID");
-    const targetDefinition = change.action === "update"
-      ? await findTargetDefinition(refs, flowTypeId, name)
-      : undefined;
-    if (change.action === "update" && !targetDefinition) {
-      throw new CliError(`目标流程定义 ${flow}/${name} 不存在，不能执行更新`);
-    }
-
-    const defJson = await hydrate(graph, refs, {
-      flowTypeId,
-      ...(targetDefinition ? { targetDefinition } : {})
-    });
-    let saved: unknown;
-    try {
-      saved = await client.invoke("defFlowVersion/saveOrDeploy", "POST", {
-        defJson,
-        deploy: false
-      });
-    } catch (error) {
-      throw mapGraphServerError(error, { name, canonical: graph });
-    }
-    if (!isRecord(saved)) {
-      throw new CliError("defFlowVersion/saveOrDeploy 返回格式无效");
-    }
-    const definitionId = requiredField(saved, "flowDefinitionId",
-      "defFlowVersion/saveOrDeploy 未返回 flowDefinitionId");
-    change.id = definitionId;
-    refs.invalidateFlowDefinitions();
-
-    if (change.action === "create" && context.recorder) {
-      await context.recorder.recordAction({
-        type: "create-entity",
-        service: "sei-bpm",
-        resource: "defFlowDefinition",
-        entityId: definitionId,
-        expected: { id: definitionId, name, flowTypeId },
-        deleteMethod: "DELETE",
-        remove: {
-          path: "defFlowDefinition/delete/{id}",
-          method: "DELETE",
-          idField: "id",
-          idPlacement: "path"
-        },
-        tenantPolicy: "non-global"
-      });
-    }
+    return {
+      name: requiredField(change.desired, "name", `流程图变更 ${change.key} 缺少 name`),
+      action: change.action as "create" | "update",
+      canonical: requiredField(change.desired, "graph", `流程图变更 ${change.key} 缺少 graph`),
+      ...(textValue(change.id) ? { definitionId: textValue(change.id)! } : {})
+    };
+  });
+  await writeGraphDrafts(client, flow, transfers, context.recorder);
+  for (const [index, transfer] of transfers.entries()) {
+    if (transfer.definitionId) drafts[index]!.id = transfer.definitionId;
   }
 }
 
@@ -343,35 +286,28 @@ async function verifyFlowGraphs(
   client: ResourceClient,
   context: ResourceVerifyContext
 ): Promise<boolean> {
-  const refs = graphReferences(client);
-  for (const change of context.plan.changes) {
-    if (change.action === "blocked" || change.action === "delete") continue;
-    if (!change.desired) return false;
-    const flow = textValue(change.desired.flow);
-    const name = textValue(change.desired.name);
-    const graph = textValue(change.desired.graph);
-    if (!flow || !name || !graph) return false;
-
-    let definitionId = textValue(change.id);
-    if (!definitionId) {
-      const targetFlows = await refs.flowTypes();
-      const targetFlowMatches = targetFlows.filter((item) => sameText(item.code, flow));
-      if (targetFlowMatches.length !== 1) return false;
-      const flowTypeId = textValue(targetFlowMatches[0]!.id);
-      if (!flowTypeId) return false;
-      const definitions = (await refs.flowDefinitions())
-        .filter((definition) => definition.flowTypeId === flowTypeId && sameText(definition.name, name));
-      if (definitions.length !== 1) return false;
-      definitionId = textValue(definitions[0]!.id);
-      if (!definitionId) return false;
+  const changes = context.plan.changes.filter((change) =>
+    change.action !== "blocked" && change.action !== "delete"
+  );
+  if (changes.length === 0) return true;
+  const flow = textValue(changes[0]!.desired?.flow);
+  if (!flow) return false;
+  const transfers: GraphTransferChange[] = [];
+  for (const change of changes) {
+    const name = textValue(change.desired?.name);
+    const canonical = textValue(change.desired?.graph);
+    if (!name || !canonical || (change.action !== "create" && change.action !== "update" && change.action !== "unchanged")) {
+      return false;
     }
-    const design = await readFlowDesign(client, definitionId);
-    const defJson = design?.defJson;
-    if (typeof defJson !== "string" || defJson.trim() === "") return false;
-    const actual = await canonicalizeTarget(defJson, refs);
-    if (actual !== graph) return false;
+    transfers.push({
+      name,
+      action: change.action,
+      canonical,
+      ...(textValue(change.id) ? { definitionId: textValue(change.id)! } : {})
+    });
   }
-  return true;
+  const results = await verifyGraphDrafts(client, flow, transfers);
+  return results.every((result) => result.verified);
 }
 
 /** Keep terminal output small: only graph size is shown, never the whole draft. */
@@ -391,74 +327,6 @@ export function sanitizeBpmFlowGraphOutput(value: unknown): unknown {
     result[key] = sanitizeBpmFlowGraphOutput(child);
   }
   return result;
-}
-
-async function readTargetGraph(
-  client: ResourceClient,
-  refs: BpmGraphReferences,
-  definition: ResourceRecord
-): Promise<string | null> {
-  const definitionId = textValue(definition.id);
-  if (!definitionId) return null;
-  const design = await readFlowDesign(client, definitionId);
-  const defJson = design?.defJson;
-  if (typeof defJson !== "string" || defJson.trim() === "") return null;
-  return canonicalizeTarget(defJson, refs);
-}
-
-async function canonicalizeTarget(
-  defJson: string,
-  refs: BpmGraphReferences
-): Promise<string> {
-  try {
-    return await toCanonical(defJson, refs);
-  } catch (error) {
-    // A target draft may still contain unsupported content that the next
-    // update is about to replace. It is only a "before" value, so fall back to
-    // its raw JSON instead of blocking the migration.
-    if (error instanceof RecordMappingError || error instanceof DependencyResolutionError) {
-      return defJson;
-    }
-    throw error;
-  }
-}
-
-export async function readFlowDesign(
-  client: ResourceClient,
-  definitionId: string
-): Promise<ResourceRecord | null> {
-  const data = await client.invoke("defFlowVersion/getFlowDesign", "POST", {
-    flowDefinitionId: definitionId,
-    versionCode: -1
-  });
-  if (data === null || data === undefined) return null;
-  if (!isRecord(data)) throw new CliError("defFlowVersion/getFlowDesign 返回格式无效");
-  return data;
-}
-
-async function resolveTargetFlowType(
-  refs: BpmGraphReferences,
-  flowCode: string
-): Promise<ResourceRecord> {
-  const flows = await refs.flowTypes();
-  const matches = flows.filter((flow) => sameText(flow.code, flowCode));
-  if (matches.length !== 1) {
-    throw new CliError(
-      `目标环境流程类型 ${flowCode} ${matches.length === 0 ? "不存在" : "不唯一"}`
-    );
-  }
-  return matches[0]!;
-}
-
-async function findTargetDefinition(
-  refs: BpmGraphReferences,
-  flowTypeId: string,
-  name: string
-): Promise<ResourceRecord | undefined> {
-  const matches = (await refs.flowDefinitions())
-    .filter((definition) => definition.flowTypeId === flowTypeId && sameText(definition.name, name));
-  if (matches.length > 1) throw new CliError(`目标流程定义 ${name} 不唯一`);
-  return matches[0];
 }
 
 function designJson(design: ResourceRecord | null, message: string): string {

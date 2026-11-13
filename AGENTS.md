@@ -12,7 +12,7 @@
 - 网关条件只能使用目标环境业务实体发布的判定条件字段（`eadp bpm graph conditions` 的 `code`/`name`），不得自造变量名；系统排他网关优先级最高，条件字段能判定的业务分流必须使用系统排他网关，人工排他网关只作为系统无法判定时的兜底。`bpm graph validate` 必须按同一份条件清单校验网关条件，并输出 `CONDITION_VARIABLE_UNKNOWN`、`CONDITION_PROPERTY_UNKNOWN`、`CONDITION_EXPRESSION_MISSING`。
 - BPM 跨环境同步不得迁移或解析源业务实体的 `auditTypeId`、`auditTypeName`；目标业务实体这两个字段始终明确置空，且不得因源环境存在审计对象关联而终止。
 - Skill 描述同步能力时必须提供可直接执行的时间筛选与差异同步示例，并明确 `create`、`update`、`unchanged` 语义及不支持时间参数的资源边界。
-- EADP Skill 安装与升级必须支持 Codex、WorkBuddy、Claude 和 Qoder；Claude 与 Qoder 分别使用其用户级 `skills` 目录，不得混用平台根目录。
+- EADP Skill 安装与升级必须支持 Codex、WorkBuddy、Claude、Qoder 和 Cursor；Claude、Qoder 与 Cursor 分别使用其用户级 `skills` 目录，不得混用平台根目录。
 - EADP AI 能力维护两个职责隔离的 Skill：`eadp-operator` 只负责发现并操作 CLI，在同一个 Skill 内按需加载查询审计、资源同步、权限管理及后续运行工作流；`eadp-resource-contract` 只依据 Controller/API/DTO/Entity/枚举等代码证据生成并离线校验声明式资源契约，不得挂载资源、配置环境、读取认证或执行远端操作。不得混淆两个 Skill 的职责，也不得把运行工作流继续拆成其他 Skill。
 - EADP CLI 或 EADP 请求返回失败后必须立即停止当前工作流并如实反馈；不得自动重试、修改参数重试、切换接口或环境重试，也不得绕过资源契约或领域命令。只有用户查看失败信息并明确要求新动作后才能继续。
 - 当用户提供的 EADP 需求参数缺失、模糊、无效或无法唯一确定时，Skill 必须先使用 EADP CLI 的只读查询能力尝试解析候选；只有查询不到或存在多个候选时，才能要求用户补充或选择，禁止猜测参数或提前执行写操作。

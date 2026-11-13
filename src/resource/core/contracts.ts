@@ -224,11 +224,18 @@ export function validateResourceContracts(
       contract.identityFields.length === 0 && contract.handler === undefined) {
       throw new CliError(`资源契约 ${contract.id} 声明 compare/sync 能力但缺少业务唯一键`);
     }
+    if (contract.capabilities.includes("write") &&
+      contract.identityFields.length === 0 && contract.handler === undefined) {
+      throw new CliError(`资源契约 ${contract.id} 声明 write 能力但缺少业务唯一键`);
+    }
     if (contract.read === "handler" && !contract.handler) {
       throw new CliError(`资源契约 ${contract.id} 使用专用读取但缺少处理器`);
     }
     if (contract.read === "paged" && !contract.pagination) {
       throw new CliError(`资源契约 ${contract.id} 使用分页读取但缺少分页契约`);
+    }
+    if (contract.read !== "paged" && contract.pagination) {
+      throw new CliError(`资源契约 ${contract.id} 未使用分页读取但声明了分页契约`);
     }
     for (const field of contract.identityFields) {
       if (!contract.compareFields.includes(field) && !contract.writableFields.includes(field)) {

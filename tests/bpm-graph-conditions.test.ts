@@ -90,6 +90,8 @@ function gatewayGraph(groovyUel: string, logicUel: string): RecordValue {
           id: "StartEvent_1",
           type: "StartEvent",
           name: "开始",
+          x: 100,
+          y: 100,
           target: [{ targetId: "ExclusiveGateway_2", uel: {} }],
           nodeConfig: {}
         },
@@ -98,6 +100,8 @@ function gatewayGraph(groovyUel: string, logicUel: string): RecordValue {
           type: "ExclusiveGateway",
           busType: "ExclusiveGateway",
           name: "系统排他网关",
+          x: 300,
+          y: 100,
           target: [
             {
               targetId: "EndEvent_3",
@@ -114,6 +118,8 @@ function gatewayGraph(groovyUel: string, logicUel: string): RecordValue {
           id: "EndEvent_3",
           type: "EndEvent",
           name: "结束",
+          x: 500,
+          y: 100,
           target: [],
           nodeConfig: { notify: null }
         }

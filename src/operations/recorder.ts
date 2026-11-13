@@ -49,6 +49,6 @@ export class OperationRecorder {
   }
 }
 
-export function withOperationId<T extends Record<string, unknown>>(value: T, operationId: string | undefined): T & { operationId?: string } {
+export function withOperationId<T extends object>(value: T, operationId: string | undefined): T & { operationId?: string } {
   return operationId ? { ...value, operationId } : value;
 }

@@ -1,11 +1,10 @@
 import type { Command } from "commander";
 import { resolveEnvironment, type ResolvedEnvironment } from "../config/resolve.js";
 import { ConfigStore } from "../config/store.js";
-import { CliError, cliErrorDetails } from "../errors.js";
+import { CliError } from "../errors.js";
 import { getRuntimeOptions, type RuntimeOptions } from "../runtime-options.js";
 import { printValue } from "../io.js";
-import { OperationRecorder } from "../operations/recorder.js";
-import { OperationLogStore } from "../operations/store.js";
+import { executeOperation } from "../operations/execute.js";
 import { createResourceClient, type ResourceClient, type ResourceRecord } from "../resource/core/client.js";
 import {
   assertCanBeParent,
@@ -76,30 +75,28 @@ export function registerMenuCommands(root: Command, store: ConfigStore): void {
         printValue({ kind: "eadp.menu.apply.v1", environment: resolved.name, applied: false, action: "create", desired, verified: true }, runtime.compact);
         return;
       }
-      const recorder = new OperationRecorder(new OperationLogStore(store.directory), "eadp menu create", resolved.name);
       const payload: ResourceRecord = {
         ...(options.code ? { code: options.code } : {}), name: options.name, rank: options.rank,
         ...(parent ? { parentId: requireRecordId(parent, `父菜单 ${parent.code}`) } : {}),
         ...(feature ? { featureId: feature.id } : {}),
         ...(options.iconCls === undefined ? {} : { iconCls: options.iconCls })
       };
-      try {
+      const result = await executeOperation({
+        apply: true,
+        operationStoreDirectory: store.directory,
+        command: "eadp menu create",
+        environment: resolved.name
+      }, async (recorder) => {
         const saved = await client.save("menu", payload);
         const savedCode = typeof saved.code === "string" && saved.code ? saved.code : options.code;
         if (!savedCode) throw new CliError("menu/save 未返回服务端生成的菜单代码");
-        await recorder.recordAction({ type: "create-entity", service: "sei-basic", resource: "menu", entityId: String(saved.id), expected: payload, deleteMethod: "DELETE" });
+        await recorder!.recordAction({ type: "create-entity", service: "sei-basic", resource: "menu", entityId: String(saved.id), expected: payload, deleteMethod: "DELETE" });
         const actual = selectMenuByCode(await loadMenus(client), savedCode, "新增菜单");
         const verified = ["code", "name", "rank", "parentCode", "featureCode", ...(options.iconCls === undefined ? [] : ["iconCls"])].every((field) => JSON.stringify(logicalMenu(actual)[field] ?? null) === JSON.stringify({ ...desired, code: savedCode }[field] ?? null));
         if (!verified) throw new CliError("菜单新增后回查失败");
-        const operationId = await recorder.complete();
-        printValue({ kind: "eadp.menu.apply.v1", environment: resolved.name, applied: true, action: "create", desired: { ...desired, code: savedCode }, actual, operationId, verified }, runtime.compact);
-      } catch (error) {
-        await recorder.fail(error);
-        if (error instanceof CliError) {
-          throw new CliError(error.message, error.exitCode, cliErrorDetails(error));
-        }
-        throw new CliError(error instanceof Error ? error.message : String(error));
-      }
+        return { kind: "eadp.menu.apply.v1", environment: resolved.name, applied: true, action: "create", desired: { ...desired, code: savedCode }, actual, verified };
+      });
+      printValue(result, runtime.compact);
     });
 }
 

@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { CliError } from "../src/errors.js";
+import { executeOperation } from "../src/operations/execute.js";
 import {
   OPERATION_RETENTION_MS,
   OperationLogStore,
@@ -126,6 +128,76 @@ describe("OperationLogStore：记录格式与保存", () => {
       restore: undefined as never
     });
     await expect(store.save(custom)).rejects.toThrow("操作日志删除动作格式无效");
+  });
+});
+
+describe("操作执行生命周期", () => {
+  it("预览不建档，成功时完成记录并合并 operationId", async () => {
+    const directory = await makeDirectory();
+    const preview = await executeOperation({
+      apply: false,
+      operationStoreDirectory: directory,
+      command: "eadp test",
+      environment: "dev"
+    }, async (recorder) => {
+      expect(recorder).toBeUndefined();
+      return { applied: false };
+    });
+    expect(preview).toEqual({ applied: false });
+
+    const completed = await executeOperation({
+      apply: true,
+      operationStoreDirectory: directory,
+      command: "eadp test",
+      environment: "dev"
+    }, async (recorder) => {
+      await recorder!.recordAction({
+        type: "create-entity",
+        service: "sei-basic",
+        resource: "feature",
+        entityId: "feature-1",
+        expected: { id: "feature-1" },
+        deleteMethod: "DELETE"
+      });
+      return { applied: true };
+    });
+    expect(completed.operationId).toEqual(expect.any(String));
+    await expect(new OperationLogStore(directory).load(completed.operationId!))
+      .resolves.toMatchObject({ status: "completed", actions: [{ status: "applied" }] });
+  });
+
+  it("失败时标记部分完成并保留原始结构化错误详情", async () => {
+    const directory = await makeDirectory();
+    let operationId = "";
+    const detail = { server: "write rejected" };
+    await expect(executeOperation({
+      apply: true,
+      operationStoreDirectory: directory,
+      command: "eadp test",
+      environment: "dev"
+    }, async (recorder) => {
+      operationId = recorder!.operationId;
+      await recorder!.recordAction({
+        type: "create-entity",
+        service: "sei-basic",
+        resource: "feature",
+        entityId: "feature-1",
+        expected: { id: "feature-1" },
+        deleteMethod: "DELETE"
+      });
+      throw new CliError("写入失败", 1, {
+        code: "EADP_REQUEST_FAILED",
+        detail,
+        traceId: "trace-1"
+      });
+    })).rejects.toMatchObject({
+      code: "EADP_REQUEST_FAILED",
+      detail,
+      traceId: "trace-1",
+      message: expect.stringContaining(operationId)
+    });
+    await expect(new OperationLogStore(directory).load(operationId))
+      .resolves.toMatchObject({ status: "partial", error: "写入失败" });
   });
 });
 

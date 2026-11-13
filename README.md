@@ -865,7 +865,8 @@ eadp skill upgrade
 
 - WorkBuddy：`~/.workbuddy/skills/<skill-name>`，可用 `WORKBUDDY_HOME` 覆盖根目录；
 - Claude：`~/.claude/skills/<skill-name>`，可用 `CLAUDE_HOME` 覆盖根目录；
-- Qoder：`~/.qoder/skills/<skill-name>`，可用 `QODER_HOME` 覆盖根目录。
+- Qoder：`~/.qoder/skills/<skill-name>`，可用 `QODER_HOME` 覆盖根目录；
+- Cursor：`~/.cursor/skills/<skill-name>`，可用 `CURSOR_HOME` 覆盖根目录。
 
 默认根目录不存在且没有设置对应环境变量时，该平台会被跳过。`upgrade` 只升级各平台中
 已经安装任一 EADP Skill 的平台，并在该平台同步两个 Skill；所有已发现平台都未安装时会提示先执行

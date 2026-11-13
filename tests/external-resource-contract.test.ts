@@ -315,6 +315,51 @@ describe("declarative external resource contracts", () => {
     });
     expect(fixture.server("source").requests).toHaveLength(0);
   });
+  it("routes every semantic rule through shared core validation and isolates each failing file", async () => {
+    const fixture = await createFixture();
+    await mkdir(fixture.store.contractsDirectory, { recursive: true });
+    const manifests: Record<string, string> = {
+      "a-paged-missing-pagination.resource.yaml":
+        validQueryContract("paged-missing-pagination").replace("read: findAll", "read: paged"),
+      "b-findall-with-pagination.resource.yaml":
+        `${validQueryContract("findall-with-pagination")}pagination:\n  pageField: pageInfo\n  pageNumberField: page\n  pageSizeField: rows\n  startPage: 1\n  rowsField: rows\n  pageSize: 500\n  totalSemantics: pages\n`,
+      "c-detail-mismatch.resource.yaml":
+        validQueryContract("detail-mismatch").replace("  - query\n", "  - query\n  - detail\n"),
+      "d-write-missing-identity.resource.yaml":
+        writeContractYaml("write-missing-identity", { identity: false }),
+      "e-sensitive-write.resource.yaml": writeContractYaml("sensitive-write", { sensitive: true }),
+      "z-survivor.resource.yaml": validQueryContract("semantic-survivor")
+    };
+    await Promise.all(Object.entries(manifests).map(([name, source]) =>
+      writeFile(join(fixture.store.contractsDirectory, name), source, "utf8")
+    ));
+
+    const catalog = JSON.parse(await runCommand(fixture.program(), [
+      "resource", "inspect"
+    ])) as {
+      resources: Array<{ name: string }>;
+      contractIssues: Array<{ path: string; message: string }>;
+    };
+    expect(catalog.resources).toContainEqual(expect.objectContaining({ name: "semantic-survivor" }));
+    expect(catalog.contractIssues).toHaveLength(5);
+    expect(catalog.contractIssues.map(({ path }) => path)).toEqual(expect.arrayContaining(
+      Object.keys(manifests).filter((name) => name !== "z-survivor.resource.yaml")
+        .map((name) => expect.stringContaining(name))
+    ));
+    expect(catalog.contractIssues.find(({ path }) => path.includes("c-detail-mismatch"))?.message)
+      .toContain("detail 能力与明细接口声明不一致");
+    expect(catalog.contractIssues.find(({ path }) => path.includes("d-write-missing-identity"))?.message)
+      .toContain("声明 write 能力但缺少业务唯一键");
+
+    await expect(fixture.program().parseAsync([
+      "resource", "validate", fixture.store.contractsDirectory
+    ], { from: "user" })).rejects.toMatchObject<Partial<CliError>>({
+      code: "RESOURCE_CONTRACT_INVALID",
+      issues: catalog.contractIssues
+    });
+    expect(fixture.server("source").requests).toHaveLength(0);
+  });
+
 });
 
 async function mountExampleContract(contractsDirectory: string): Promise<void> {
@@ -376,5 +421,47 @@ ${options.detail ? "sensitiveFields:\n  - secret\n" : ""}tenant:
 capabilities:
   - query
 ${options.detail ? "  - detail\n" : ""}help: query only
+`;
+}
+
+
+function writeContractYaml(
+  id: string,
+  options: { identity?: boolean; sensitive?: boolean } = {}
+): string {
+  return `schemaVersion: eadp.resource-contract.v2
+id: ${id}
+title: external write test
+description: strict data-only resource contract
+service: sei-basic
+query:
+  path: external/findAll
+  method: GET
+save:
+  path: external/save
+  method: POST
+read: findAll
+identityFields: ${options.identity === false ? "[]" : "[code]"}
+compareFields: [code]
+writableFields: [code]
+${options.sensitive ? "sensitiveFields:\n  - secret\n" : ""}tenant:
+  policy: any
+capabilities:
+  - query
+  - write
+help: write contract
+rollback:
+  service: sei-basic
+  resource: ${id}
+  remove:
+    path: external/delete/{id}
+    method: DELETE
+    idField: id
+    idPlacement: path
+  lookup:
+    path: external/findOne
+    method: GET
+    idField: id
+    idPlacement: query
 `;
 }
