@@ -63,6 +63,7 @@ try {
     );
   }
   const codexHome = join(installationDirectory, "codex-home");
+  const piHome = join(installationDirectory, "pi-home");
   const workbuddyHome = join(installationDirectory, "workbuddy-home");
   const claudeHome = join(installationDirectory, "claude-home");
   const qoderHome = join(installationDirectory, "qoder-home");
@@ -262,7 +263,7 @@ try {
     },
     {
       args: ["skill", "--help"],
-      expected: ["Codex、WorkBuddy、Claude、Qoder 和 Cursor", "install", "upgrade"]
+      expected: ["Codex、Pi、WorkBuddy、Claude、Qoder 和 Cursor", "install", "upgrade"]
     }
   ];
   for (const helpCase of helpCases) {
@@ -487,6 +488,7 @@ try {
   const skillEnvironment = {
     ...process.env,
     CODEX_HOME: codexHome,
+    PI_CODING_AGENT_DIR: piHome,
     WORKBUDDY_HOME: workbuddyHome,
     CLAUDE_HOME: claudeHome,
     QODER_HOME: qoderHome,
@@ -507,6 +509,7 @@ try {
       skill.status !== 0 ||
       !skill.stdout.includes('"success": true') ||
       !skill.stdout.includes('"host": "codex"') ||
+      !skill.stdout.includes('"host": "pi"') ||
       !skill.stdout.includes('"host": "workbuddy"') ||
       !skill.stdout.includes('"host": "claude"') ||
       !skill.stdout.includes('"host": "qoder"') ||
@@ -519,7 +522,7 @@ try {
       );
     }
   }
-  for (const home of [codexHome, workbuddyHome, claudeHome, qoderHome, cursorHome]) {
+  for (const home of [codexHome, piHome, workbuddyHome, claudeHome, qoderHome, cursorHome]) {
     await access(join(home, "skills", "eadp-operator", "SKILL.md"));
     await access(join(home, "skills", "eadp-resource-contract", "SKILL.md"));
   }

@@ -20,7 +20,7 @@ commands:
   the generic engine; the CLI validates capability, tenant, selectors, enums,
   filters, and dependencies, and verifies writes before reporting success.
 - Domain commands: `permission ...`, `menu create`, `bpm inspect`,
-  `bpm configure`, `bpm graph guide|nodes|conditions|expression|resolve-executor|layout|export|diff|validate|import`, `trans inspect`,
+  `bpm configure`, `bpm test flows|plan|run|cover`, `bpm graph guide|nodes|conditions|expression|resolve-executor|layout|export|diff|validate|import`, `trans inspect`,
   `trans publish`, `trans freeze`, `rollback <operation-id...>` handle intents that are not
   ordinary record operations. Never bypass a registered contract or a domain
   command with a raw request.
@@ -92,6 +92,13 @@ resource name, environment, selector value, endpoint, or option. Do not fall
 back from an unavailable detail capability to a list query or a guessed
 `findOne` request.
 
+This user-input rule applies to every workflow, not only resource selection:
+whenever a required parameter is missing, a plan has a non-empty required-input
+list, or a command returns `requiredInput`, stop before execution and ask the
+user for each exact value. Never invent values, copy historical values, or use
+empty strings merely to bypass a required-input check. Optional parameters with
+an explicit CLI-declared default are not missing required inputs.
+
 ## Current registered resources
 
 Current resource names (the live `eadp resource inspect` output is
@@ -138,6 +145,23 @@ Route only these domain intents away from ordinary resource actions:
   regenerates designer-compatible `startPoint`/`endPoint`/`pointsList`. Supply business edges and node
   center `x/y`; never hand-write raw `defJson` or copy stale edge coordinates. For independent input,
   never expand business types × approval stages into a flat graph.
+
+  To test the path and candidate approvers of a BPM flow, first use
+  `eadp bpm test flows --env <env> --flow <keyword>` when its exact selector is unconfirmed.
+  Use `flows[].selector` directly; it is the frontend `defFlowDefinition` ID and fixes the default
+  organization to that definition. If multiple candidates remain, ask the user immediately rather
+  than probing keywords, source or conditions.
+  Run `eadp bpm test plan --env <env> --flow <selector> --out <test.json>`, let the user confirm
+  the organization and supplement every required value in the generated `business`, then use
+  `eadp bpm test cover --env <env> --flow <selector> --file <test.json> --out <coverage.json>`
+  for a general flow test. Cover constructs scenarios for branch conditions and reports node/edge
+  coverage plus uncovered reasons; `complete=true` is the only full-coverage result. Use `run` only
+  for one explicitly requested scenario. These commands print concise summaries and save artifacts;
+  use `--summary` when no file is needed. Report `version`, scenario paths, `approvalNodes`,
+  `coverage` and `issues`; do not export a graph unless the user explicitly asks for graph
+  verification. Failures still stop the workflow rather than authorizing retries. Forecast-only:
+  never create a business record, start an instance, handle a task, or treat candidate approvers as
+  final assignments. See bpm-test.md.
   Confirm the ordered stage skeleton, estimated node count, and rejection/re-entry policy before
   generating the full graph; unknown business types must not pass directly to a terminal state. Before
   `--apply`, require complete Chinese condition labels, zero business-matrix differences, reported
@@ -202,6 +226,7 @@ selected workflow; do not load every reference by default:
 - Permission inspection, add-only copying, grant, or revoke: [permission-management.md](references/permission-management.md)
 - BPM skeleton discovery/configuration: [bpm-configuration.md](references/bpm-configuration.md)
 - BPM graph design, import, or migration: [bpm-flow-graph.md](references/bpm-flow-graph.md)
+- BPM flow path and candidate-executor prediction: [bpm-test.md](references/bpm-test.md)
 - Serial-number migration: [serial-number-sync.md](references/serial-number-sync.md)
 - EAI channel configuration, migration, publication, or freezing: [trans-sync.md](references/trans-sync.md)
 - Explicit rollback: [rollback.md](references/rollback.md)

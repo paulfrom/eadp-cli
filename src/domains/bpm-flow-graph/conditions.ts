@@ -171,6 +171,35 @@ export async function loadFlowConditions(
   const refs = graphReferences(client);
   const [flows, entities] = await Promise.all([refs.flowTypes(), refs.businessEntities()]);
   const flow = selectTargetFlow(flows, entities, flowSelector);
+  return readFlowConditionCatalog(client, flow, entities);
+}
+
+/**
+ * Resolve one flow type by its own ID and list the condition fields its
+ * business entity publishes. Use this when flow codes are not unique in the
+ * target environment.
+ */
+export async function loadFlowConditionsById(
+  client: ResourceClient,
+  flowTypeId: string
+): Promise<FlowConditionCatalog> {
+  const refs = graphReferences(client);
+  const [flows, entities] = await Promise.all([refs.flowTypes(), refs.businessEntities()]);
+  const flow = flows.find((item) => text(item.id) === flowTypeId);
+  if (flow === undefined) {
+    throw new CliError(`目标环境未找到流程类型：${flowTypeId}`, 1, {
+      code: "GRAPH_FLOW_NOT_FOUND",
+      requiredInput: "flow"
+    });
+  }
+  return readFlowConditionCatalog(client, flow, entities);
+}
+
+async function readFlowConditionCatalog(
+  client: ResourceClient,
+  flow: ResourceRecord,
+  entities: ResourceRecord[]
+): Promise<FlowConditionCatalog> {
   const code = requiredText(flow.code, "流程类型缺少 code");
   const flowTypeId = requiredText(flow.id, `流程类型 ${code} 缺少 ID`);
   const entityId = text(flow.businessEntityId);

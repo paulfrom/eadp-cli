@@ -9,7 +9,8 @@ for (const skillName of skillNames) {
 }
 
 const codexRoot = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
-const targets = [{ host: "codex", root: codexRoot }];
+const piRoot = resolve(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"));
+const targets = [{ host: "codex", root: codexRoot }, { host: "pi", root: piRoot }];
 const optionalHosts = [
   { host: "workbuddy", environment: "WORKBUDDY_HOME", defaultDirectory: ".workbuddy" },
   { host: "claude", environment: "CLAUDE_HOME", defaultDirectory: ".claude" },

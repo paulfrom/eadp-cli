@@ -9,7 +9,7 @@ import { getRuntimeOptions } from "../runtime-options.js";
 
 const skillNames = ["eadp-operator", "eadp-resource-contract"] as const;
 type SkillName = typeof skillNames[number];
-type SkillHost = "codex" | "workbuddy" | "claude" | "qoder" | "cursor";
+type SkillHost = "codex" | "pi" | "workbuddy" | "claude" | "qoder" | "cursor";
 
 interface SkillTarget {
   host: SkillHost;
@@ -26,7 +26,7 @@ const bundledSkillsRoot = resolve(
 export function registerSkillCommands(program: Command): void {
   const skill = program
     .command("skill")
-    .description("为 Codex、WorkBuddy、Claude、Qoder 和 Cursor 安装或升级 EADP AI Skill");
+    .description("为 Codex、Pi、WorkBuddy、Claude、Qoder 和 Cursor 安装或升级 EADP AI Skill");
 
   skill
     .command("install")
@@ -101,9 +101,12 @@ async function resolveSkillTargets(): Promise<SkillTarget[]> {
   const codexRoot = resolve(
     process.env.CODEX_HOME || join(homedir(), ".codex")
   );
-  const targets = [createTarget("codex", codexRoot)];
+  const piRoot = resolve(
+    process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent")
+  );
+  const targets = [createTarget("codex", codexRoot), createTarget("pi", piRoot)];
   const optionalHosts: Array<{
-    host: Exclude<SkillHost, "codex">;
+    host: Exclude<SkillHost, "codex" | "pi">;
     environment: string;
     defaultDirectory: string;
   }> = [

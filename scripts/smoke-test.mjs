@@ -9,6 +9,7 @@ const environment = {
   ...process.env,
   EADP_CONFIG_DIR: configurationDirectory,
   CODEX_HOME: join(configurationDirectory, "codex"),
+  PI_CODING_AGENT_DIR: join(configurationDirectory, "pi-agent"),
   WORKBUDDY_HOME: join(configurationDirectory, "workbuddy"),
   CLAUDE_HOME: join(configurationDirectory, "claude"),
   QODER_HOME: join(configurationDirectory, "qoder"),
@@ -122,15 +123,18 @@ try {
     !skillHelp.includes("install") ||
     !skillHelp.includes("upgrade") ||
     !skillHelp.includes("WorkBuddy") ||
+    !skillHelp.includes("Pi") ||
     !skillInstall.includes('"operation": "install"') ||
     !skillInstall.includes('"skill": "eadp-operator"') ||
     !skillInstall.includes('"skill": "eadp-resource-contract"') ||
     !skillInstall.includes('"host": "workbuddy"') ||
+    !skillInstall.includes('"host": "pi"') ||
     !skillInstall.includes('"host": "claude"') ||
     !skillInstall.includes('"host": "qoder"') ||
     !skillInstall.includes('"host": "cursor"') ||
     !skillUpgrade.includes('"operation": "upgrade"') ||
     !skillUpgrade.includes('"host": "workbuddy"') ||
+    !skillUpgrade.includes('"host": "pi"') ||
     !skillUpgrade.includes('"host": "claude"') ||
     !skillUpgrade.includes('"host": "qoder"') ||
     !skillUpgrade.includes('"host": "cursor"')
@@ -159,6 +163,7 @@ try {
         bpmDiscoverable: true,
         permissionDiscoverable: true,
         skillInstallable: true,
+        piInstallable: true,
         workbuddyInstallable: true,
         claudeInstallable: true,
         qoderInstallable: true,

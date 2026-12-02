@@ -97,6 +97,7 @@ eadp resource sync <name> --source <env> --target <env>
 | `eadp bpm graph conditions` | 列出目标环境业务实体发布的系统判定条件字段 | 只读查询；网关条件只能用这些变量，系统排他网关优先级最高 |
 | `eadp bpm graph expression ...` | 从中文 `logicUel` 生成并校验 `groovyUel` | 自动使用 `#{...}` 与条件 code，复用设计器的 `validateExpression` |
 | `eadp bpm graph export/validate/import ...` | 流程图画布文件的可移植导出、校验与导入 | 只写草稿；`validate` 同时输出 `valid` 与 `designValid` |
+| `eadp bpm test plan/run ...` | 按模拟条件预测流程路径及候选审批人 | 只读；不创建单据、实例或待办 |
 | `eadp trans inspect ...` | 只读发现当前环境的 EAI 节点及图配置契约 | 通道配置保存、比较和迁移仍使用 `resource ... trans` |
 | `eadp trans publish/freeze ...` | 显式发布或冻结一个现有通道并回查 | 同步不改变生命周期 |
 | `eadp rollback <operation-id...>` | 撤销操作日志记录的新增、分配或删除 | 只接受已登记回滚/恢复契约，不提供通用删除 |
@@ -302,6 +303,74 @@ eadp bpm graph import   --env ead --flow TBS_PROJECT --file tbs.json --strict --
 双表达式一致性和服务端校验结果；结构校验通过不代表业务路径正确。`CallActivity`、`ProjectPosition`、智能审核等仍按
 `bpm-flow-graph` 的规则阻断。
 完整规范见 [BPM 流程图配置最佳实践](docs/bpm-flow-configuration-best-practices.md)。
+
+## 测试 BPM 流程路径
+
+流程测试是独立领域命令，不属于资源同步，也不调用启动或审批接口。流程定义未确认时，
+先只读列出当前环境定义，或按定义、流程类型、组织、Entity 的 code/name 关键词筛选：
+
+```bash
+eadp bpm test flows --env dev
+eadp bpm test flows --env dev --flow 互转
+```
+
+`flows` 使用与前端一致的 `/sei-bpm/defFlowDefinition/findByPage`，并读取流程类型和业务实体
+补充关联信息。返回 `definitionId`、`defKey`、定义名称、状态、组织及 `testable`；`testable=true`
+表示定义已激活、非子流程且具有预测组织。`flows[].selector` 始终为定义 ID，可直接用于 `--flow`。
+只有一个可测试候选时可继续；没有或多个候选时应补充关键词或由用户选择，不得猜测。按定义选择后，
+CLI 固定使用该定义组织，并生成模拟单号及业务条件模板。使用 `--out` 直接生成可供 `run --file`
+使用的输入文件，终端只显示摘要：
+
+```bash
+eadp bpm test plan --env dev --flow TBS_PROJECT --out test.json
+```
+
+`plan`/`run` 支持流程定义 ID、`defKey`、名称，也兼容流程类型 ID、code、名称及 Entity code/name。
+只执行精确匹配，不会静默选择相近流程。未命中时返回 `TEST_FLOW_NOT_FOUND`、
+`requiredInput: "flow"` 和候选定义 ID；多个精确匹配时返回 `TEST_FLOW_AMBIGUOUS`。
+失败后仍应立即停止并报告，不得自动更换候选重试。按流程类型兼容选择且存在多个定义组织时，
+仍须通过 `--org` 明确组织。
+
+`test.json` 是 `eadp.bpm.test.v1` 输入模板，其中 `business` 是业务实体已发布条件字段的默认值。
+`requiredInputs` 非空时必须逐项询问用户测试值，禁止代填、沿用历史值或直接运行；该规则同样适用于
+所有领域的必填缺参。模板中服务端默认的 `orgId` 可以原样回传，但用户修改 `orgId` 仍会被拒绝。
+用户补充本次场景需要的字段后执行；`run --out` 保存完整结果，终端只显示预测摘要：
+
+```bash
+eadp bpm test run --env dev --flow TBS_PROJECT --file test.json --out result.json
+eadp bpm test cover --env dev --flow TBS_PROJECT --file test.json --out coverage.json
+```
+
+也可以直接补充 JSON 条件，或用 `--org` 覆盖组织；多个定义组织必须显式选择：
+
+```bash
+eadp bpm test run --env dev --flow TBS_PROJECT --data '{"amount":10000,"fileType":"项目资料"}' --summary
+eadp bpm test run --env dev --flow TBS_PROJECT --org ORG-001 --file test.json --out result.json
+```
+
+`run` 只预测当前参数对应的一条场景。普通“测试流程”请求应使用 `cover`：它先执行默认场景，
+再根据返回的 `flowDefinitionId + versionCode` 调用 `defFlowVersion/getFlowDesign` 读取同一激活版本，
+解析系统排他、包容、人工排他及审批分支，构造不同条件参数和人工选边，逐场景预测并汇总覆盖率。
+支持布尔 `&&`/`||`/`!`、等值/不等值及数字大小比较；无法可靠解析的表达式会列出原因，禁止猜值。
+
+`cover` 输出 `eadp.bpm.test.coverage.v1`，`--summary` 或 `--out` 的终端摘要为
+`eadp.bpm.test.coverage-summary.v1`。重点查看 `scenarioCount`、每个场景的 `pathText`、
+`approvalNodes`、`coverage` 和 `issues`。只有所有节点、连线均覆盖且没有覆盖异常时 `complete=true`；
+否则必须展示 `uncoveredNodes`、`uncoveredEdges` 和 `uncoveredBranches`，不得称为完整覆盖。
+审批/会签预测服务目前固定走同意路径，拒绝分支会明确标记未覆盖。所有场景仍然只读，
+不创建单据、实例或待办。
+
+`run` 通过 `monForecastBpm/flowTypeForecast` 返回匹配版本、预测节点、连线和每节点的候选审批人。
+默认完整输出保持 `eadp.bpm.test.result.v1`；`--summary` 或 `--out` 的终端输出为
+`eadp.bpm.test.result-summary.v1`，只保留 `valid`、激活版本、组织、结构化 `path`、可读
+`pathText`、`approvalNodes`、`lineCount` 和 `issues`，不重复输出完整节点、连线及业务默认值。
+`plan --summary` 同理不重复输出输入模板；`--out` 已将模板或完整结果落盘，无需为查看剩余
+内容再次执行远端命令。`approvalNodes` 包含审批/会签节点及候选执行人，摘要路径仍包含开始、
+网关和其他非审批节点。
+人工排他网关可通过 `manualSelectLines` 或重复的 `--select-line <edge-id>` 指定路径。
+模拟单号仅标识本地场景，不对应真实单据，因此不能读取单据关联的固化执行人。
+结果是预测，不代表真实流程已执行；工作池、人工选择和动态回调仍可能改变实际人员。
+审批及会签默认预测同意路径；人工排他网关未选择边时，由服务端预测第一条边。
 
 ## 检查功能权限和数据权限
 
@@ -860,13 +929,19 @@ eadp skill install
 eadp skill upgrade
 ```
 
-命令始终安装到 `~/.codex/skills/eadp-operator` 和 `~/.codex/skills/eadp-resource-contract`；
-设置 `CODEX_HOME` 后改用 `$CODEX_HOME/skills/<skill-name>`。还会自动同步到已发现平台的用户级目录：
+命令始终安装到 Codex 与 Pi：
+
+- Codex：`~/.codex/skills/<skill-name>`，可用 `CODEX_HOME` 覆盖根目录；
+- Pi：`~/.pi/agent/skills/<skill-name>`，可用 `PI_CODING_AGENT_DIR` 覆盖根目录。
+
+还会自动同步到已发现平台的用户级目录：
 
 - WorkBuddy：`~/.workbuddy/skills/<skill-name>`，可用 `WORKBUDDY_HOME` 覆盖根目录；
 - Claude：`~/.claude/skills/<skill-name>`，可用 `CLAUDE_HOME` 覆盖根目录；
 - Qoder：`~/.qoder/skills/<skill-name>`，可用 `QODER_HOME` 覆盖根目录；
 - Cursor：`~/.cursor/skills/<skill-name>`，可用 `CURSOR_HOME` 覆盖根目录。
+
+上述每个平台均安装 `eadp-operator` 和 `eadp-resource-contract` 两个 Skill。
 
 默认根目录不存在且没有设置对应环境变量时，该平台会被跳过。`upgrade` 只升级各平台中
 已经安装任一 EADP Skill 的平台，并在该平台同步两个 Skill；所有已发现平台都未安装时会提示先执行

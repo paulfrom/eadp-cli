@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { BpmClient } from "../domains/bpm/client.js";
 import { configureBpmProject } from "../domains/bpm/configure.js";
@@ -55,6 +56,16 @@ import { printValue } from "../io.js";
 import { executeOperation } from "../operations/execute.js";
 import { getRuntimeOptions } from "../runtime-options.js";
 import { CliError, cliErrorDetails } from "../errors.js";
+import {
+  coverBpmTest,
+  listBpmTestFlows,
+  prepareBpmTest,
+  readBpmTestInput,
+  runBpmTest,
+  summarizeBpmTestCoverage,
+  summarizeBpmTestPlan,
+  summarizeBpmTestResult
+} from "../domains/bpm-test/service.js";
 
 interface InspectOptions {
   project: string;
@@ -66,6 +77,22 @@ interface ApplyOptions {
   flow: string;
   env?: string;
   apply?: boolean;
+}
+
+interface BpmTestOptions {
+  env: string;
+  flow: string;
+  org?: string;
+  file?: string;
+  data?: string;
+  selectLine?: string[];
+  summary?: boolean;
+  out?: string;
+}
+
+interface BpmTestFlowsOptions {
+  env: string;
+  flow?: string;
 }
 
 export function registerBpmCommands(
@@ -147,6 +174,145 @@ BPM 回调和 startDefaultFlow 均为可选，真实回调仅用于生成集成�
         ...(recorder ? { recorder } : {})
       }));
       printValue(result, runtime.compact);
+    });
+
+  const test = bpm
+    .command("test")
+    .description("只读流程测试：发现流程、准备模拟条件，预测实际路径和候选审批人")
+    .addHelpText("after", `
+示例：
+  eadp bpm test flows --env dev
+  eadp bpm test flows --env dev --flow 互转
+  eadp bpm test plan --env dev --flow TBS_PROJECT --out test.json
+  eadp bpm test run --env dev --flow TBS_PROJECT --file test.json --out result.json
+  eadp bpm test cover --env dev --flow TBS_PROJECT --file test.json --out coverage.json
+  eadp bpm test run --env dev --flow 示例流程 --data '{"amount":10000}' --summary
+
+flows 以 /sei-bpm/defFlowDefinition/findByPage 查询与前端一致的流程定义，并补充类型、实体信息。
+flows[].selector 是定义 ID；testable=true 表示激活、非子流程且具备预测组织。
+plan/run 接受流程定义 ID、defKey、名称，也兼容流程类型 ID、code、名称或 Entity code/name。
+未命中时返回 TEST_FLOW_NOT_FOUND 及候选定义 ID，多个精确匹配时返回 TEST_FLOW_AMBIGUOUS。
+--summary 只输出精简 JSON；plan --out 写入可直接编辑的 eadp.bpm.test.v1 输入文件，
+run --out 保存完整预测结果；指定 --out 时终端只输出摘要，避免为查看完整结果重复请求。
+cover 针对命中的激活版本逐条分支构造参数并预测，汇总节点、连线及分支覆盖率；
+complete=false 时按 uncoveredNodes、uncoveredEdges 和 issues 补充测试值，不代表已全部覆盖。
+按定义选择时固定其组织；按流程类型选择且存在多个定义组织时，必须显式指定 --org。
+plan 生成 eadp.bpm.test.v1 输入模板；run 合并流程默认条件与用户补充条件，并调用
+monForecastBpm/flowTypeForecast 预测路径及候选审批人。测试不创建业务单据、不启动流程、不处理任务。
+模拟单号仅标识本地场景，不能用于读取真实单据的固化执行人。`
+    );
+
+  test
+    .command("flows")
+    .description("只读列出与前端一致的流程定义，支持按定义、流程类型或 Entity 关键词筛选")
+    .requiredOption("--env <name>", "目标环境名称")
+    .option("--flow <keyword>", "按定义、流程类型、组织或 Entity 的 code/name 关键词筛选")
+    .action(async (options: BpmTestFlowsOptions) => {
+      const resolved = await requireBpmEnvironment(store, options.env);
+      const result = await listBpmTestFlows(
+        createGraphClient(resolved, getRuntimeOptions(root).timeoutMs),
+        options.flow
+      );
+      printValue(result, getRuntimeOptions(root).compact);
+    });
+
+  test
+    .command("plan")
+    .description("查询流程默认组织、发布条件及模拟单号，生成待补充的测试输入")
+    .requiredOption("--env <name>", "目标环境名称")
+    .requiredOption("--flow <code-name-or-id>", "流程定义 ID、defKey、名称，或流程类型 ID、code、名称、Entity code/name")
+    .option("--org <code-or-id>", "覆盖默认组织；也可使用唯一组织名称")
+    .option("--summary", "只输出计划摘要，不输出完整输入模板")
+    .option("--out <path>", "将 eadp.bpm.test.v1 输入模板写入文件，并只输出计划摘要")
+    .action(async (options: BpmTestOptions) => {
+      const resolved = await requireBpmEnvironment(store, options.env);
+      const result = await prepareBpmTest(
+        createGraphClient(resolved, getRuntimeOptions(root).timeoutMs),
+        options
+      );
+      const inputFile = options.out ? await writeBpmTestJson(options.out, result.input) : undefined;
+      printValue(options.summary || inputFile ? {
+        ...summarizeBpmTestPlan(result),
+        ...(inputFile ? { inputFile } : {})
+      } : result, getRuntimeOptions(root).compact);
+    });
+
+  test
+    .command("run")
+    .description("按补充条件预测流程路径和候选审批人；不创建实例或待办")
+    .requiredOption("--env <name>", "目标环境名称")
+    .requiredOption("--flow <code-name-or-id>", "流程定义 ID、defKey、名称，或流程类型 ID、code、名称、Entity code/name")
+    .option("--org <code-or-id>", "覆盖默认组织；也可使用唯一组织名称")
+    .option("--file <path>", "eadp.bpm.test.v1 测试输入文件")
+    .option("--data <json>", "业务条件 JSON 对象；与 --file 互斥")
+    .option("--select-line <edge-id>", "人工排他网关选择的边 id；可重复", collectOption, [])
+    .option("--summary", "只输出版本、可读路径、审批人和异常摘要")
+    .option("--out <path>", "保存完整预测结果到 JSON 文件，并只输出摘要")
+    .action(async (options: BpmTestOptions) => {
+      if (options.file && options.data) {
+        throw new CliError("--file 与 --data 必须且只能提供一个", 1, {
+          code: "INVALID_ARGUMENT"
+        });
+      }
+      const input = options.file ? await readBpmTestInput(options.file) : undefined;
+      const business = options.data === undefined
+        ? input?.business
+        : parseBpmTestData(options.data);
+      const resolved = await requireBpmEnvironment(store, options.env);
+      const result = await runBpmTest(
+        createGraphClient(resolved, getRuntimeOptions(root).timeoutMs),
+        {
+          flow: options.flow,
+          ...(options.org ? { org: options.org } : {}),
+          ...(business ? { business } : {}),
+          ...(input ? { businessCode: input.businessCode } : {}),
+          manualSelectLines: [...input?.manualSelectLines ?? [], ...options.selectLine ?? []]
+        }
+      );
+      const resultFile = options.out ? await writeBpmTestJson(options.out, result) : undefined;
+      printValue(options.summary || resultFile ? {
+        ...summarizeBpmTestResult(result),
+        ...(resultFile ? { resultFile } : {})
+      } : result, getRuntimeOptions(root).compact);
+    });
+
+  test
+    .command("cover")
+    .description("覆盖预测激活版本的各分支，汇总节点、连线和未覆盖原因")
+    .requiredOption("--env <name>", "目标环境名称")
+    .requiredOption("--flow <code-name-or-id>", "流程定义 ID、defKey、名称，或流程类型 ID、code、名称、Entity code/name")
+    .option("--org <code-or-id>", "覆盖默认组织；也可使用唯一组织名称")
+    .option("--file <path>", "eadp.bpm.test.v1 测试输入文件")
+    .option("--data <json>", "业务条件 JSON 对象；与 --file 互斥")
+    .option("--select-line <edge-id>", "人工排他网关选择的边 id；可重复", collectOption, [])
+    .option("--summary", "只输出场景、覆盖率、未覆盖节点和异常摘要")
+    .option("--out <path>", "保存完整覆盖结果到 JSON 文件，并只输出摘要")
+    .action(async (options: BpmTestOptions) => {
+      if (options.file && options.data) {
+        throw new CliError("--file 与 --data 必须且只能提供一个", 1, {
+          code: "INVALID_ARGUMENT"
+        });
+      }
+      const input = options.file ? await readBpmTestInput(options.file) : undefined;
+      const business = options.data === undefined
+        ? input?.business
+        : parseBpmTestData(options.data);
+      const resolved = await requireBpmEnvironment(store, options.env);
+      const result = await coverBpmTest(
+        createGraphClient(resolved, getRuntimeOptions(root).timeoutMs),
+        {
+          flow: options.flow,
+          ...(options.org ? { org: options.org } : {}),
+          ...(business ? { business } : {}),
+          ...(input ? { businessCode: input.businessCode } : {}),
+          manualSelectLines: [...input?.manualSelectLines ?? [], ...options.selectLine ?? []]
+        }
+      );
+      const resultFile = options.out ? await writeBpmTestJson(options.out, result) : undefined;
+      printValue(options.summary || resultFile ? {
+        ...summarizeBpmTestCoverage(result),
+        ...(resultFile ? { resultFile } : {})
+      } : result, getRuntimeOptions(root).compact);
     });
 
   const graph = bpm
@@ -615,6 +781,37 @@ interface GraphImportOptions {
   file: string;
   apply?: boolean;
   strict?: boolean;
+}
+
+async function writeBpmTestJson(path: string, value: unknown): Promise<string> {
+  const outputPath = resolve(path);
+  try {
+    await writeFile(outputPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    return outputPath;
+  } catch (error) {
+    throw new CliError(`写入 BPM 测试文件失败：${error instanceof Error ? error.message : String(error)}`, 1, {
+      code: "INVALID_ARGUMENT"
+    });
+  }
+}
+
+function collectOption(value: string, previous: string[]): string[] {
+  return [...previous, value];
+}
+
+function parseBpmTestData(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("顶层必须是对象");
+    }
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    throw new CliError(`--data 必须是有效 JSON 对象：${error instanceof Error ? error.message : String(error)}`, 1, {
+      code: "INVALID_ARGUMENT",
+      requiredInput: "data"
+    });
+  }
 }
 
 async function requireBpmEnvironment(
