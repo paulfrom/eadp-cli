@@ -86,6 +86,44 @@ export async function validateConditionExpression(
   });
 }
 
+/**
+ * Operation-scoped designer validation. One instance is bound to one target
+ * flow, and its promise cache deduplicates both sequential and concurrent uses
+ * of the same expression without sharing results between commands or flows.
+ */
+export class ConditionExpressionValidationAdapter {
+  private readonly cache = new Map<string, Promise<string | undefined>>();
+  private requests = 0;
+
+  constructor(
+    private readonly client: ResourceClient,
+    private readonly flowTypeId: string
+  ) {}
+
+  get serverCalls(): number {
+    return this.requests;
+  }
+
+  /** Return a server rejection as an expression issue; rethrow HTTP/transport failures. */
+  validate(expression: string): Promise<string | undefined> {
+    const cached = this.cache.get(expression);
+    if (cached) return cached;
+    this.requests += 1;
+    const pending = validateConditionExpression(this.client, this.flowTypeId, expression)
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        // ResultData(success=false) is a normal negative validation answer.
+        // Transport and HTTP failures must terminate the surrounding command.
+        if (error instanceof CliError && error.message.startsWith("EADP 请求失败：")) {
+          return error.message;
+        }
+        throw error;
+      });
+    this.cache.set(expression, pending);
+    return pending;
+  }
+}
+
 export interface ConditionExpressionMatrixInput {
   key?: string;
   logicUel: string;
@@ -172,9 +210,8 @@ export async function buildAndValidateConditionExpressions(
   properties: readonly ConditionPropertyRef[],
   inputs: readonly ConditionExpressionMatrixInput[]
 ): Promise<ConditionExpressionBatchResult> {
-  const cache = new Map<string, Promise<string | undefined>>();
+  const validator = new ConditionExpressionValidationAdapter(client, flowTypeId);
   const expressions: ConditionExpressionBatchEntry[] = [];
-  let serverCalls = 0;
   let attempted = 0;
   let validated = 0;
   let failed = 0;
@@ -192,20 +229,7 @@ export async function buildAndValidateConditionExpressions(
       continue;
     }
     attempted += 1;
-    let pending = cache.get(expression.groovyUel);
-    if (!pending) {
-      serverCalls += 1;
-      pending = validateConditionExpression(client, flowTypeId, expression.groovyUel)
-        .then(() => undefined)
-        .catch((error: unknown) => {
-          if (error instanceof CliError && error.message.startsWith("EADP 请求失败：")) {
-            return error.message;
-          }
-          throw error;
-        });
-      cache.set(expression.groovyUel, pending);
-    }
-    const failure = await pending;
+    const failure = await validator.validate(expression.groovyUel);
     if (failure === undefined) validated += 1;
     else failed += 1;
     expressions.push({
@@ -220,7 +244,7 @@ export async function buildAndValidateConditionExpressions(
     attempted,
     validated,
     failed,
-    serverCalls
+    serverCalls: validator.serverCalls
   };
 }
 

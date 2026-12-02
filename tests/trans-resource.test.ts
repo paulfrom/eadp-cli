@@ -180,19 +180,65 @@ describe("trans 资源发现与只读查询", () => {
     expect(output.selectors.code.required).toBe(true);
   });
 
-  it("count 只读取第一页，不加载通道明细或依赖", async () => {
+  it("count 与 summary 只读取第一页，不加载通道明细或依赖", async () => {
     const fixture = await nonGlobalFixture();
     const state = transState({ channels: [channel("trans-1", "DEMO", emptyGraph())] });
     registerTransRoutes(fixture.server("source"), state);
     const output = JSON.parse(await runCommand(fixture.program(), [
       "resource", "query", "trans", "--env", "source", "--count"
-    ])) as { count: number };
+    ])) as { kind: string; count: number };
+    expect(output.kind).toBe("eadp.resource.count.v1");
     expect(output.count).toBe(1);
     expect(fixture.server("source").requests).toHaveLength(1);
     expect(fixture.server("source").requests[0]).toMatchObject({
       path: "/api-gateway/sei-eai/trans/findByPage",
       body: { pageInfo: { page: 1, rows: 500 } }
     });
+
+    const summary = JSON.parse(await runCommand(fixture.program(), [
+      "resource", "query", "trans", "--env", "source", "--summary"
+    ])) as { kind: string; count: number; summaryInfo: unknown };
+    expect(summary).toMatchObject({
+      kind: "eadp.resource.summary.v1",
+      count: 1,
+      summaryInfo: null
+    });
+    expect(fixture.server("source").requests).toHaveLength(2);
+  });
+
+  it("query 通过统一引擎保留 trans 输出脱敏", async () => {
+    const fixture = await nonGlobalFixture();
+    fixture.server("source").onEndsWith("/trans/findByPage", (context) => {
+      context.json(eadpPage([{
+        id: "trans-1",
+        code: "DEMO",
+        name: "示例通道",
+        transGraph: {
+          graph: JSON.stringify({
+            nodes: [{
+              id: "node-1",
+              properties: {
+                nodeConfig: {
+                  httpLoginPassword: "query-secret",
+                  header: { Authorization: "Bearer query-token", Accept: "application/json" }
+                }
+              }
+            }],
+            edges: []
+          })
+        }
+      }]));
+    });
+
+    const text = await runCommand(fixture.program(), [
+      "resource", "query", "trans", "--env", "source"
+    ]);
+    const output = JSON.parse(text) as { kind: string; items: ResourceRecord[]; total: number };
+    expect(output.kind).toBe("eadp.resource.query.v1");
+    expect(output.total).toBe(1);
+    expect(text).not.toContain("query-secret");
+    expect(text).not.toContain("Bearer query-token");
+    expect(text).toContain("[REDACTED]");
   });
 
   it("detail 使用 getDetail 且递归脱敏图密码和认证请求头", async () => {

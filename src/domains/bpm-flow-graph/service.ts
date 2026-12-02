@@ -16,6 +16,7 @@ import type {
 } from "../../resource/core/engine.js";
 import { selectFlow } from "../bpm/selection.js";
 import { inspectCanonicalGraph } from "./analysis.js";
+import { definitionName, definitionsNamed } from "./definition.js";
 import { toCanonical } from "./graph.js";
 import { graphReferences } from "./references.js";
 import {
@@ -96,7 +97,10 @@ async function planFlowGraphs(
   const nameCounts = new Map<string, number>();
   for (const definition of sourceDefinitions) {
     const name = textValue(definition.name);
-    if (name) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    if (name) {
+      const key = definitionName(name);
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
   }
 
   const changes: ResourcePlanChange[] = [];
@@ -114,7 +118,7 @@ async function planFlowGraphs(
       }]));
       continue;
     }
-    if ((nameCounts.get(name) ?? 0) > 1) {
+    if ((nameCounts.get(definitionName(name)) ?? 0) > 1) {
       changes.push(blockedChange(key, [{
         resource: "defFlowDefinition",
         field: "name",
@@ -127,7 +131,7 @@ async function planFlowGraphs(
 
     let before: RecordValue | null = null;
     if (targetFlowDependency) {
-      const matches = targetDefinitions.filter((definition) => sameText(definition.name, name));
+      const matches = definitionsNamed(targetDefinitions, name);
       const targetDefinition = matches.length === 1 ? matches[0] : undefined;
       before = targetDefinition
         ? {

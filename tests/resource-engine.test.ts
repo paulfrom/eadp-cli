@@ -160,6 +160,41 @@ describe("resource query：分页完整聚合", () => {
     expect(quickResult.items.map((item) => item.code)).toEqual(["other"]);
     expect(quickResult.total).toBe(1);
   });
+
+  it("query 支持 findAll 的 count/summary 与 compact-ndjson 输出", async () => {
+    const fixture = await createFixture();
+    fixture.server("source").onEndsWith("/appModule/findAll", (context) => {
+      context.json([
+        { id: "app-1", code: "ams", name: "AMS" },
+        { id: "app-2", code: "other", name: "Other" }
+      ]);
+    });
+
+    const summary = JSON.parse(await runCommand(fixture.program(), [
+      "resource", "query", "app-module", "--env", "source", "--quick", "AMS", "--summary"
+    ])) as { kind: string; count: number; summaryInfo: unknown };
+    expect(summary).toEqual({
+      kind: "eadp.resource.summary.v1",
+      resource: "app-module",
+      environment: "source",
+      count: 1,
+      summaryInfo: null
+    });
+
+    const ndjson = await runCommand(fixture.program(), [
+      "--output", "compact-ndjson", "resource", "query", "app-module", "--env", "source", "--limit", "1"
+    ]);
+    const lines = ndjson.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({
+      type: "meta",
+      kind: "eadp.resource.query.v1",
+      resource: "app-module",
+      total: 2,
+      count: 1
+    });
+    expect(lines[1]).toMatchObject({ type: "row", key: "ams" });
+  });
 });
 
 describe("resource write：六大场景", () => {

@@ -5,6 +5,8 @@
  * - assign（feature/data/role）、revoke、copy（assign permission）、verify
  * - 只补差集；重复执行幂等；员工解析歧义零写入；失败立即停止
  */
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { OperationLogStore } from "../src/operations/store.js";
 import {
@@ -166,10 +168,12 @@ describe("permission apply functional-role：六大场景", () => {
 
     // 场景1 预览
     const preview = JSON.parse(await runCommand(fixture.program(), args)) as {
+      kind: string;
       applied: boolean;
       action: string;
       desired: Record<string, unknown>;
     };
+    expect(preview.kind).toBe("eadp.permission.functional.apply-role.v1");
     expect(preview.applied).toBe(false);
     expect(preview.action).toBe("create");
     expect(preview.desired).toMatchObject({
@@ -183,13 +187,19 @@ describe("permission apply functional-role：六大场景", () => {
 
     // 场景2+3 正式执行：断言完整请求体并回查
     const applied = JSON.parse(await runCommand(fixture.program(), [...args, "--apply"])) as {
+      kind: string;
       applied: boolean;
       verified: boolean;
       operationId: string;
+      saved: Record<string, unknown>;
+      verifiedRole: Record<string, unknown>;
     };
+    expect(applied.kind).toBe("eadp.permission.functional.apply-role.v1");
     expect(applied.applied).toBe(true);
     expect(applied.verified).toBe(true);
     expect(applied.operationId).toEqual(expect.any(String));
+    expect(applied.saved.id).toBe("role-1");
+    expect(applied.verifiedRole.code).toBe("BASIC_READER");
     expect(saves).toEqual([{
       code: "BASIC_READER",
       name: "基础只读角色",
@@ -199,6 +209,12 @@ describe("permission apply functional-role：六大场景", () => {
       tenantCode: "tenant-a"
     }]);
     expect(roles).toHaveLength(1);
+    const opRecord = await new OperationLogStore(fixture.store.directory).load(applied.operationId);
+    expect(opRecord.actions[0]).toMatchObject({
+      type: "create-entity",
+      resource: "featureRole",
+      entityId: "role-1"
+    });
 
     // 场景4 再次执行
     const again = JSON.parse(await runCommand(fixture.program(), [...args, "--apply"])) as {
@@ -212,6 +228,164 @@ describe("permission apply functional-role：六大场景", () => {
     expect(again.verified).toBe(true);
     expect(again.operationId).toBeUndefined();
     expect(saves).toHaveLength(1);
+  });
+
+  it("update 场景：预览差异 → 正式更新保留 id 且不记录 operationId → 未传 --ignore-parent 保留原值", async () => {
+    const fixture = await permissionFixture();
+    const roles: Array<Record<string, unknown>> = [{
+      id: "role-1",
+      code: "BASIC_READER",
+      name: "基础只读角色",
+      featureRoleGroupId: "group-1",
+      roleType: "CanUse",
+      ignoreParent: false,
+      tenantCode: "tenant-a",
+      customField: "keep-me"
+    }];
+    const saves: Array<Record<string, unknown>> = [];
+    register(fixture.server("dev"), {
+      "/featureRoleGroup/findAll": (context) => context.json([
+        { id: "group-1", code: "BASIC_ROLE" },
+        { id: "group-2", code: "ADV_ROLE" }
+      ]),
+      "/featureRole/findByPage": (context) => context.json(eadpPage(roles)),
+      "/featureRole/save": (context) => {
+        const body = context.body as Record<string, unknown>;
+        saves.push(body);
+        roles[0] = { ...body };
+        context.json(roles[0]);
+      },
+      "/featureRole/findByCode": (context) => {
+        const code = context.query.get("code");
+        context.json(roles.find((role) => role.code === code) ?? null);
+      }
+    });
+
+    const updateArgs = [
+      "permission", "apply", "functional-role", "--role-code", "BASIC_READER",
+      "--role-name", "基础只读角色-更新", "--group", "ADV_ROLE",
+      "--role-type", "CanAssign", "--ignore-parent"
+    ];
+
+    const preview = JSON.parse(await runCommand(fixture.program(), updateArgs)) as {
+      kind: string;
+      applied: boolean;
+      action: string;
+      changedFields: string[];
+      before: Record<string, unknown>;
+      desired: Record<string, unknown>;
+      verified: boolean;
+      operationId?: string;
+    };
+    expect(preview.kind).toBe("eadp.permission.functional.apply-role.v1");
+    expect(preview.applied).toBe(false);
+    expect(preview.action).toBe("update");
+    expect(preview.changedFields).toEqual(["name", "featureRoleGroupId", "roleType", "ignoreParent"]);
+    expect(preview.before).toMatchObject({ id: "role-1", name: "基础只读角色" });
+    expect(preview.desired).toMatchObject({
+      id: "role-1",
+      name: "基础只读角色-更新",
+      featureRoleGroupId: "group-2",
+      roleType: "CanAssign",
+      ignoreParent: true,
+      customField: "keep-me"
+    });
+    expect(preview.verified).toBe(false);
+    expect(preview.operationId).toBeUndefined();
+    expect(saves).toHaveLength(0);
+
+    const applied = JSON.parse(await runCommand(fixture.program(), [...updateArgs, "--apply"])) as {
+      kind: string;
+      applied: boolean;
+      action: string;
+      changedFields: string[];
+      saved: Record<string, unknown>;
+      verifiedRole: Record<string, unknown>;
+      verified: boolean;
+      operationId?: string;
+    };
+    expect(applied.kind).toBe("eadp.permission.functional.apply-role.v1");
+    expect(applied.applied).toBe(true);
+    expect(applied.action).toBe("update");
+    expect(applied.changedFields).toEqual(["name", "featureRoleGroupId", "roleType", "ignoreParent"]);
+    expect(applied.saved).toMatchObject({ id: "role-1", name: "基础只读角色-更新", ignoreParent: true });
+    expect(applied.verifiedRole).toMatchObject({ id: "role-1", name: "基础只读角色-更新", ignoreParent: true });
+    expect(applied.verified).toBe(true);
+    expect(applied.operationId).toBeUndefined();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({
+      id: "role-1",
+      code: "BASIC_READER",
+      name: "基础只读角色-更新",
+      featureRoleGroupId: "group-2",
+      roleType: "CanAssign",
+      ignoreParent: true,
+      tenantCode: "tenant-a"
+    });
+    // update 不写操作日志
+    await expect(readdir(join(fixture.store.directory, "operations"))).rejects.toThrow();
+
+    // 不传 --ignore-parent 时应保留已有的 ignoreParent: true（unchanged）
+    const keepIgnoreParent = JSON.parse(await runCommand(fixture.program(), [
+      "permission", "apply", "functional-role", "--role-code", "BASIC_READER",
+      "--role-name", "基础只读角色-更新", "--group", "ADV_ROLE",
+      "--role-type", "CanAssign", "--apply"
+    ])) as { action: string; applied: boolean; verified: boolean; desired: Record<string, unknown> };
+    expect(keepIgnoreParent.action).toBe("unchanged");
+    expect(keepIgnoreParent.applied).toBe(false);
+    expect(keepIgnoreParent.verified).toBe(true);
+    expect(keepIgnoreParent.desired.ignoreParent).toBe(true);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("create 支持 --ignore-parent；写入后回查缺失或字段不一致立即报错", async () => {
+    const fixture = await permissionFixture();
+    let verifyMode: "missing" | "stale" = "missing";
+    let saveCount = 0;
+    let verifyCount = 0;
+    register(fixture.server("dev"), {
+      "/featureRoleGroup/findAll": (context) => context.json([{ id: "group-1", code: "G" }]),
+      "/featureRole/findByPage": (context) => context.json(eadpPage([])),
+      "/featureRole/save": (context) => {
+        saveCount += 1;
+        const body = context.body as Record<string, unknown>;
+        expect(body.ignoreParent).toBe(true);
+        context.json({ ...body, id: "role-new" });
+      },
+      "/featureRole/findByCode": (context) => {
+        verifyCount += 1;
+        if (verifyMode === "missing") {
+          context.json(null);
+          return;
+        }
+        context.json({
+          id: "role-new",
+          code: "R",
+          name: "旧名称",
+          featureRoleGroupId: "group-1",
+          roleType: "CanUse",
+          ignoreParent: true,
+          tenantCode: "tenant-a"
+        });
+      }
+    });
+
+    const missingError = await runExpectError(fixture.program(), [
+      "permission", "apply", "functional-role", "--role-code", "R", "--role-name", "新名称",
+      "--group", "G", "--ignore-parent", "--apply"
+    ]);
+    expect(missingError).toContain("功能角色写入后回查失败：R");
+    expect(saveCount).toBe(1);
+    expect(verifyCount).toBe(1);
+
+    verifyMode = "stale";
+    const staleError = await runExpectError(fixture.program(), [
+      "permission", "apply", "functional-role", "--role-code", "R", "--role-name", "新名称",
+      "--group", "G", "--ignore-parent", "--apply"
+    ]);
+    expect(staleError).toContain("功能角色写入后回查失败：R");
+    expect(saveCount).toBe(2);
+    expect(verifyCount).toBe(2);
   });
 
   it("场景5 歧义：角色组匹配多条时报错且零写入", async () => {
@@ -253,6 +427,20 @@ describe("permission apply functional-role：六大场景", () => {
     expect(error).toContain("HTTP 500");
     expect(saveCount).toBe(1);
   });
+
+  it("global 租户拒绝 apply functional-role / data-role 且零请求", async () => {
+    const fixture = await createFixture();
+    const functionalError = await runExpectError(fixture.program(), [
+      "permission", "apply", "functional-role", "--role-code", "R", "--role-name", "R", "--group", "G"
+    ]);
+    expect(functionalError).toContain("必须使用非 global 租户");
+
+    const dataError = await runExpectError(fixture.program(), [
+      "permission", "apply", "data-role", "--role-code", "R", "--role-name", "R", "--group", "G"
+    ]);
+    expect(dataError).toContain("必须使用非 global 租户");
+    expect(fixture.server("source").requests).toHaveLength(0);
+  });
 });
 
 describe("permission apply data-role", () => {
@@ -275,19 +463,38 @@ describe("permission apply data-role", () => {
       "permission", "apply", "data-role", "--role-code", "ORG_READER",
       "--role-name", "组织只读角色", "--group", "ORG_ROLE"
     ];
-    const preview = JSON.parse(await runCommand(fixture.program(), args)) as { action: string; applied: boolean };
+    const preview = JSON.parse(await runCommand(fixture.program(), args)) as {
+      kind: string;
+      action: string;
+      applied: boolean;
+      desired: Record<string, unknown>;
+    };
+    expect(preview.kind).toBe("eadp.permission.data.apply-role.v1");
     expect(preview.action).toBe("create");
     expect(preview.applied).toBe(false);
+    expect(preview.desired).toMatchObject({
+      code: "ORG_READER",
+      name: "组织只读角色",
+      dataRoleGroupId: "group-1",
+      ignoreParent: false,
+      tenantCode: "tenant-a"
+    });
     expect(saves).toHaveLength(0);
 
     const applied = JSON.parse(await runCommand(fixture.program(), [...args, "--apply"])) as {
+      kind: string;
       applied: boolean;
       verified: boolean;
       operationId: string;
+      saved: Record<string, unknown>;
+      verifiedRole: Record<string, unknown>;
     };
+    expect(applied.kind).toBe("eadp.permission.data.apply-role.v1");
     expect(applied.applied).toBe(true);
     expect(applied.verified).toBe(true);
     expect(applied.operationId).toEqual(expect.any(String));
+    expect(applied.saved.id).toBe("role-1");
+    expect(applied.verifiedRole.code).toBe("ORG_READER");
     expect(saves).toEqual([{
       code: "ORG_READER",
       name: "组织只读角色",
@@ -295,10 +502,188 @@ describe("permission apply data-role", () => {
       ignoreParent: false,
       tenantCode: "tenant-a"
     }]);
+    const opRecord = await new OperationLogStore(fixture.store.directory).load(applied.operationId);
+    expect(opRecord.actions[0]).toMatchObject({
+      type: "create-entity",
+      resource: "dataRole",
+      entityId: "role-1"
+    });
 
-    const again = JSON.parse(await runCommand(fixture.program(), [...args, "--apply"])) as { action: string };
+    const again = JSON.parse(await runCommand(fixture.program(), [...args, "--apply"])) as {
+      action: string;
+      applied: boolean;
+      verified: boolean;
+      operationId?: string;
+    };
     expect(again.action).toBe("unchanged");
+    expect(again.applied).toBe(false);
+    expect(again.verified).toBe(true);
+    expect(again.operationId).toBeUndefined();
     expect(saves).toHaveLength(1);
+  });
+
+  it("update 场景：预览差异 → 正式更新保留 id 且不记录 operationId → 未传 --ignore-parent 保留原值", async () => {
+    const fixture = await permissionFixture();
+    const rolesByGroup: Record<string, Array<Record<string, unknown>>> = {
+      "group-1": [{
+        id: "data-role-1",
+        code: "ORG_READER",
+        name: "组织只读角色",
+        dataRoleGroupId: "group-1",
+        ignoreParent: false,
+        tenantCode: "tenant-a",
+        extra: "keep"
+      }],
+      "group-2": []
+    };
+    const saves: Array<Record<string, unknown>> = [];
+    register(fixture.server("dev"), {
+      "/dataRoleGroup/findAll": (context) => context.json([
+        { id: "group-1", code: "ORG_ROLE" },
+        { id: "group-2", code: "ORG_ROLE_2" }
+      ]),
+      "/dataRole/findByDataRoleGroup": (context) => {
+        const groupId = context.query.get("roleGroupId")!;
+        context.json(rolesByGroup[groupId] ?? []);
+      },
+      "/dataRole/save": (context) => {
+        const body = context.body as Record<string, unknown>;
+        saves.push(body);
+        rolesByGroup["group-1"] = [];
+        rolesByGroup["group-2"] = [{ ...body }];
+        context.json({ ...body });
+      }
+    });
+
+    const updateArgs = [
+      "permission", "apply", "data-role", "--role-code", "ORG_READER",
+      "--role-name", "组织只读角色-更新", "--group", "ORG_ROLE_2", "--ignore-parent"
+    ];
+
+    const preview = JSON.parse(await runCommand(fixture.program(), updateArgs)) as {
+      kind: string;
+      applied: boolean;
+      action: string;
+      changedFields: string[];
+      before: Record<string, unknown>;
+      desired: Record<string, unknown>;
+      verified: boolean;
+      operationId?: string;
+    };
+    expect(preview.kind).toBe("eadp.permission.data.apply-role.v1");
+    expect(preview.applied).toBe(false);
+    expect(preview.action).toBe("update");
+    expect(preview.changedFields).toEqual(["name", "dataRoleGroupId", "ignoreParent"]);
+    expect(preview.before).toMatchObject({ id: "data-role-1", name: "组织只读角色" });
+    expect(preview.desired).toMatchObject({
+      id: "data-role-1",
+      name: "组织只读角色-更新",
+      dataRoleGroupId: "group-2",
+      ignoreParent: true,
+      extra: "keep"
+    });
+    expect(preview.verified).toBe(false);
+    expect(preview.operationId).toBeUndefined();
+    expect(saves).toHaveLength(0);
+
+    const applied = JSON.parse(await runCommand(fixture.program(), [...updateArgs, "--apply"])) as {
+      kind: string;
+      applied: boolean;
+      action: string;
+      changedFields: string[];
+      saved: Record<string, unknown>;
+      verifiedRole: Record<string, unknown>;
+      verified: boolean;
+      operationId?: string;
+    };
+    expect(applied.kind).toBe("eadp.permission.data.apply-role.v1");
+    expect(applied.applied).toBe(true);
+    expect(applied.action).toBe("update");
+    expect(applied.changedFields).toEqual(["name", "dataRoleGroupId", "ignoreParent"]);
+    expect(applied.saved).toMatchObject({ id: "data-role-1", name: "组织只读角色-更新", ignoreParent: true });
+    expect(applied.verifiedRole).toMatchObject({ id: "data-role-1", name: "组织只读角色-更新", ignoreParent: true });
+    expect(applied.verified).toBe(true);
+    expect(applied.operationId).toBeUndefined();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({
+      id: "data-role-1",
+      code: "ORG_READER",
+      name: "组织只读角色-更新",
+      dataRoleGroupId: "group-2",
+      ignoreParent: true,
+      tenantCode: "tenant-a"
+    });
+    await expect(readdir(join(fixture.store.directory, "operations"))).rejects.toThrow();
+
+    const keepIgnoreParent = JSON.parse(await runCommand(fixture.program(), [
+      "permission", "apply", "data-role", "--role-code", "ORG_READER",
+      "--role-name", "组织只读角色-更新", "--group", "ORG_ROLE_2", "--apply"
+    ])) as { action: string; applied: boolean; verified: boolean; desired: Record<string, unknown> };
+    expect(keepIgnoreParent.action).toBe("unchanged");
+    expect(keepIgnoreParent.applied).toBe(false);
+    expect(keepIgnoreParent.verified).toBe(true);
+    expect(keepIgnoreParent.desired.ignoreParent).toBe(true);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("create 支持 --ignore-parent；save 失败或回查失败立即停止且不重试", async () => {
+    const fixture = await permissionFixture();
+    let mode: "fail-save" | "verify-missing" | "verify-stale" = "fail-save";
+    let saveCount = 0;
+    let roleListCalls = 0;
+    register(fixture.server("dev"), {
+      "/dataRoleGroup/findAll": (context) => context.json([{ id: "group-1", code: "ORG_ROLE" }]),
+      "/dataRole/findByDataRoleGroup": (context) => {
+        roleListCalls += 1;
+        if (roleListCalls % 2 === 1) {
+          context.json([]);
+          return;
+        }
+        if (mode === "verify-missing") {
+          context.json([]);
+          return;
+        }
+        context.json([{
+          id: "data-role-new",
+          code: "ORG_READER",
+          name: "旧名称",
+          dataRoleGroupId: "group-1",
+          ignoreParent: true,
+          tenantCode: "tenant-a"
+        }]);
+      },
+      "/dataRole/save": (context) => {
+        saveCount += 1;
+        if (mode === "fail-save") {
+          context.fail("boom", 500);
+          return;
+        }
+        const body = context.body as Record<string, unknown>;
+        expect(body.ignoreParent).toBe(true);
+        context.json({ ...body, id: "data-role-new" });
+      }
+    });
+
+    const args = [
+      "permission", "apply", "data-role", "--role-code", "ORG_READER",
+      "--role-name", "组织只读角色", "--group", "ORG_ROLE", "--ignore-parent", "--apply"
+    ];
+
+    const saveError = await runExpectError(fixture.program(), args);
+    expect(saveError).toContain("HTTP 500");
+    expect(saveCount).toBe(1);
+
+    mode = "verify-missing";
+    roleListCalls = 0;
+    const missingError = await runExpectError(fixture.program(), args);
+    expect(missingError).toContain("数据角色写入后回查失败：ORG_READER");
+    expect(saveCount).toBe(2);
+
+    mode = "verify-stale";
+    roleListCalls = 0;
+    const staleError = await runExpectError(fixture.program(), args);
+    expect(staleError).toContain("数据角色写入后回查失败：ORG_READER");
+    expect(saveCount).toBe(3);
   });
 });
 

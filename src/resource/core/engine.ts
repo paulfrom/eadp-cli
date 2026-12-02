@@ -17,6 +17,18 @@ import {
   type ResourcePlan,
   type ResourcePlanChange
 } from "./change-set.js";
+import {
+  executeResourceQuery,
+  type ResourceCountResult,
+  type ResourceQueryCountMode,
+  type ResourceQueryHandler,
+  type ResourceQueryHandlerContext,
+  type ResourceQueryHandlerRegistry,
+  type ResourceQueryOptions,
+  type ResourceQueryOutput,
+  type ResourceQueryResult,
+  type ResourceSummaryResult
+} from "./query.js";
 
 export {
   RESOURCE_CHANGE_SET_KIND,
@@ -33,14 +45,17 @@ export type {
   ResourcePlanAction,
   ResourcePlanChange
 } from "./change-set.js";
-
-export interface ResourceQueryResult {
-  kind: "eadp.resource.query.v1";
-  resource: string;
-  environment: string;
-  items: ResourceRecord[];
-  total: number;
-}
+export type {
+  ResourceCountResult,
+  ResourceQueryCountMode,
+  ResourceQueryHandler,
+  ResourceQueryHandlerContext,
+  ResourceQueryHandlerRegistry,
+  ResourceQueryOptions,
+  ResourceQueryOutput,
+  ResourceQueryResult,
+  ResourceSummaryResult
+} from "./query.js";
 
 export interface ResourceExecutionResult extends ResourcePlan {
   applied: boolean;
@@ -181,26 +196,41 @@ export class ResourceEngine {
   constructor(
     private readonly adapters: ResourceAdapterRegistry = createResourceAdapterRegistry(),
     private readonly phaseHooks: ResourcePhaseHooksRegistry = createResourcePhaseHooksRegistry(),
-    private readonly registry?: ResourceRegistry
+    private readonly registry?: ResourceRegistry,
+    private readonly handlers?: ResourceQueryHandlerRegistry
   ) {}
 
   async query(
     contract: ResourceContract,
     client: ResourceClient,
     environment: string,
-    options: { filters?: import("./client.js").ResourceFilter[]; quickSearchValue?: string } = {}
-  ): Promise<ResourceQueryResult> {
-    if (!contract.capabilities.includes("query")) {
-      throw new CliError(`资源 ${contract.id} 未声明 query 能力`);
-    }
-    const items = await client.queryContract(contract, options);
-    return {
-      kind: "eadp.resource.query.v1",
-      resource: contract.id,
-      environment,
-      items,
-      total: items.length
-    };
+    options: ResourceQueryOptions & { countMode: "count" }
+  ): Promise<ResourceCountResult>;
+  async query(
+    contract: ResourceContract,
+    client: ResourceClient,
+    environment: string,
+    options: ResourceQueryOptions & { countMode: "summary" }
+  ): Promise<ResourceSummaryResult>;
+  async query(
+    contract: ResourceContract,
+    client: ResourceClient,
+    environment: string,
+    options?: ResourceQueryOptions & { countMode?: "none" }
+  ): Promise<ResourceQueryResult>;
+  async query(
+    contract: ResourceContract,
+    client: ResourceClient,
+    environment: string,
+    options?: ResourceQueryOptions
+  ): Promise<ResourceQueryOutput>;
+  async query(
+    contract: ResourceContract,
+    client: ResourceClient,
+    environment: string,
+    options: ResourceQueryOptions = {}
+  ): Promise<ResourceQueryOutput> {
+    return executeResourceQuery(contract, client, environment, options, this.handlers);
   }
 
   async planWrite(

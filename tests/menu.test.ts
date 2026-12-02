@@ -139,9 +139,41 @@ describe("menu query", () => {
     registerMenuTreeRoutes(fixture.server("source"), state);
     const output = JSON.parse(await runCommand(fixture.program(), [
       "resource", "query", "menu", "--env", "source", "--quick", "示例菜单"
-    ])) as { items: Array<Record<string, unknown>>; total: number };
+    ])) as { kind: string; items: Array<Record<string, unknown>>; total: number };
+    expect(output.kind).toBe("eadp.resource.query.v1");
     expect(output.total).toBe(1);
     expect(output.items[0]).toMatchObject({ code: "EXAMPLE_MENU", parentCode: "EXAMPLE_ROOT" });
+  });
+
+  it("menu --count 与 --summary 对过滤后的树结果计数且 summaryInfo 为 null", async () => {
+    const fixture = await createFixture();
+    const state = menuState();
+    state.roots = [menuNode({ code: "EXAMPLE_ROOT", name: "示例目录" }, [
+      menuNode({ code: "EXAMPLE_MENU", name: "示例菜单", rank: 1 }),
+      menuNode({ code: "OTHER_MENU", name: "其他菜单", rank: 2 })
+    ])];
+    registerMenuTreeRoutes(fixture.server("source"), state);
+
+    const counted = JSON.parse(await runCommand(fixture.program(), [
+      "resource", "query", "menu", "--env", "source", "--filter", "parentCode:EQ:EXAMPLE_ROOT", "--count"
+    ])) as { kind: string; resource: string; environment: string; count: number };
+    expect(counted).toEqual({
+      kind: "eadp.resource.count.v1",
+      resource: "menu",
+      environment: "source",
+      count: 2
+    });
+
+    const summary = JSON.parse(await runCommand(fixture.program(), [
+      "resource", "query", "menu", "--env", "source", "--quick", "示例菜单", "--summary"
+    ])) as { kind: string; resource: string; environment: string; count: number; summaryInfo: unknown };
+    expect(summary).toEqual({
+      kind: "eadp.resource.summary.v1",
+      resource: "menu",
+      environment: "source",
+      count: 1,
+      summaryInfo: null
+    });
   });
 });
 

@@ -8,6 +8,7 @@ import {
   type MissingDependency
 } from "../../resource/core/errors.js";
 import { hydrate, toCanonical } from "./graph.js";
+import { definitionsNamed } from "./definition.js";
 import { graphReferences, type BpmGraphReferences } from "./references.js";
 import { mapGraphServerError } from "./server-errors.js";
 
@@ -47,7 +48,7 @@ export async function planGraphDraft(
     canonical: string;
   }
 ): Promise<PlannedGraphTransfer> {
-  const matches = options.definitions.filter((definition) => sameText(definition.name, options.name));
+  const matches = definitionsNamed(options.definitions, options.name);
   if (matches.length > 1) {
     return {
       name: options.name,
@@ -263,8 +264,9 @@ async function findTargetDefinition(
   flowTypeId: string,
   name: string
 ): Promise<ResourceRecord | undefined> {
-  const matches = (await refs.flowDefinitions())
-    .filter((definition) => definition.flowTypeId === flowTypeId && sameText(definition.name, name));
+  const definitions = (await refs.flowDefinitions())
+    .filter((definition) => definition.flowTypeId === flowTypeId);
+  const matches = definitionsNamed(definitions, name);
   if (matches.length > 1) throw new CliError(`目标流程定义 ${name} 不唯一`);
   return matches[0];
 }

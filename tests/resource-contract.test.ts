@@ -361,29 +361,152 @@ describe("资源阶段钩子", () => {
       ["demo-special", {
         async query({ quick }) {
           calls.push(quick ?? "query");
-          return {
-            kind: "eadp.resource.query.v1",
-            resource: "demo",
-            environment: "env",
-            items: [],
-            total: 0
-          };
+          return [{ code: "A" }];
         },
         hooks: { aggregatePlan: async () => ({ changes: [] }) }
       }]
     ]);
     const result = await registry.get("demo-special").query!({
-      environment: {} as never,
-      runtime: {} as never,
+      client: {} as never,
+      contract: { id: "demo" } as never,
       filters: [],
       quick: "value"
     });
-    expect(result).toMatchObject({ kind: "eadp.resource.query.v1", resource: "demo" });
+    expect(result).toEqual([{ code: "A" }]);
     expect(calls).toEqual(["value"]);
     expect(registry.find("missing")).toBeUndefined();
     expect(() => createSpecialResourceHandlerRegistry([
       ["demo-special", {}],
       ["demo-special", {}]
     ])).toThrow("特殊处理器 ID 重复或无效");
+  });
+
+  it("ResourceEngine.query 统一分发普通/特殊查询、count/summary 与输出脱敏", async () => {
+    const specialContract = base({
+      id: "special-tree",
+      handler: "special-tree",
+      read: "handler",
+      capabilities: ["query"]
+    });
+    const specialPagedContract = base({
+      id: "special-paged",
+      handler: "special-paged",
+      read: "paged",
+      pagination: {
+        pageField: "pageInfo",
+        pageNumberField: "page",
+        pageSizeField: "rows",
+        startPage: 1,
+        rowsField: "rows",
+        pageSize: EADP_PAGE_SIZE,
+        totalSemantics: "pages"
+      },
+      capabilities: ["query"]
+    });
+    const calls: string[] = [];
+    const handlers = createSpecialResourceHandlerRegistry([
+      ["special-tree", {
+        async query({ client, contract, quick }) {
+          calls.push(`special-tree:${contract.id}:${quick ?? ""}`);
+          expect(client).toBe(fakeClient);
+          return [{ code: "M1", secret: "raw" }];
+        },
+        sanitizeOutput(value) {
+          return (value as Array<Record<string, unknown>>).map((row) => ({ ...row, secret: "[REDACTED]" }));
+        }
+      }],
+      ["special-paged", {
+        async query({ client, contract }) {
+          calls.push(`special-paged:${contract.id}`);
+          expect(client).toBe(fakeClient);
+          return [{ code: "T1", secret: "raw" }];
+        },
+        sanitizeOutput(value) {
+          return (value as Array<Record<string, unknown>>).map((row) => ({ ...row, secret: "[REDACTED]" }));
+        }
+      }]
+    ]);
+    const fakeClient = {
+      queryContract: async (target: ResourceContract) => {
+        calls.push(`queryContract:${target.id}`);
+        return [{ code: "ORD1" }];
+      },
+      countContract: async (target: ResourceContract) => {
+        calls.push(`countContract:${target.id}`);
+        return { count: 42, summaryInfo: { totalAmount: 100 } };
+      }
+    } as unknown as ResourceClient;
+
+    const engine = new ResourceEngine(
+      createResourceAdapterRegistry(),
+      createResourcePhaseHooksRegistry(),
+      undefined,
+      handlers
+    );
+
+    await expect(engine.query(base({ capabilities: ["detail"], detail: validDetail }), fakeClient, "dev"))
+      .rejects.toMatchObject({ code: "CAPABILITY_MISSING" });
+
+    expect(await engine.query(specialContract, fakeClient, "dev", {
+      quickSearchValue: "q"
+    })).toEqual({
+      kind: "eadp.resource.query.v1",
+      resource: "special-tree",
+      environment: "dev",
+      items: [{ code: "M1", secret: "[REDACTED]" }],
+      total: 1
+    });
+
+    expect(await engine.query(specialContract, fakeClient, "dev", { countMode: "count" })).toEqual({
+      kind: "eadp.resource.count.v1",
+      resource: "special-tree",
+      environment: "dev",
+      count: 1
+    });
+    expect(await engine.query(specialContract, fakeClient, "dev", { countMode: "summary" })).toEqual({
+      kind: "eadp.resource.summary.v1",
+      resource: "special-tree",
+      environment: "dev",
+      count: 1,
+      summaryInfo: null
+    });
+
+    expect(await engine.query(specialPagedContract, fakeClient, "dev")).toEqual({
+      kind: "eadp.resource.query.v1",
+      resource: "special-paged",
+      environment: "dev",
+      items: [{ code: "T1", secret: "[REDACTED]" }],
+      total: 1
+    });
+    expect(await engine.query(specialPagedContract, fakeClient, "dev", { countMode: "summary" })).toEqual({
+      kind: "eadp.resource.summary.v1",
+      resource: "special-paged",
+      environment: "dev",
+      count: 42,
+      summaryInfo: { totalAmount: 100 }
+    });
+
+    expect(await engine.query(base(), fakeClient, "dev")).toEqual({
+      kind: "eadp.resource.query.v1",
+      resource: "demo",
+      environment: "dev",
+      items: [{ code: "ORD1" }],
+      total: 1
+    });
+    expect(await engine.query(base(), fakeClient, "dev", { countMode: "count" })).toEqual({
+      kind: "eadp.resource.count.v1",
+      resource: "demo",
+      environment: "dev",
+      count: 42
+    });
+    expect(calls).toEqual([
+      "special-tree:special-tree:q",
+      "special-tree:special-tree:",
+      "special-tree:special-tree:",
+      "special-paged:special-paged",
+      "countContract:special-paged",
+      "queryContract:demo",
+      "countContract:demo"
+    ]);
   });
 });

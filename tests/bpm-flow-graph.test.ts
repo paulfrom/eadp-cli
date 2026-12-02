@@ -698,6 +698,35 @@ describe("bpm-flow-graph：目标草稿迁移", () => {
     expect(output.summary).toMatchObject({ unchanged: 1, create: 0, update: 0 });
     expect(target.saveCalls).toHaveLength(0);
   });
+
+  it("Foo 与 foo 是同一流程类型下的两个不同定义", async () => {
+    const { fixture, source, target } = await setup();
+    source.definitions[0]!.name = "Foo";
+    source.definitions.push({
+      id: "source-def-2",
+      name: "foo",
+      flowTypeId: SOURCE_FLOW_ID,
+      defKey: "BPM_source-def-2",
+      lastVersionId: "source-version-2"
+    });
+    source.versions.set("source-def-2", {
+      id: "source-version-2",
+      flowDefinitionId: "source-def-2",
+      defKey: "BPM_source-def-2",
+      name: "foo",
+      versionCode: 1,
+      defJson: JSON.stringify(sourceGraph())
+    });
+
+    const output = JSON.parse(await runCommand(fixture.program(), compareArgs())) as {
+      changes: Array<RecordValue>;
+      summary: RecordValue;
+    };
+    expect(output.summary).toMatchObject({ create: 2, update: 0, unchanged: 0, blocked: 0 });
+    expect(output.changes.map((change) => (change.desired as RecordValue).name).sort())
+      .toEqual(["Foo", "foo"]);
+    expect(target.saveCalls).toHaveLength(0);
+  });
 });
 
 describe("bpm-flow-graph：阻断语义", () => {

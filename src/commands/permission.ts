@@ -2,6 +2,7 @@ import { Command, Option } from "commander";
 import { ConfigStore } from "../config/store.js";
 import { CliError } from "../errors.js";
 import { printValue } from "../io.js";
+import { getRuntimeOptions } from "../runtime-options.js";
 import type { PermissionRecord } from "../domains/permission/client.js";
 import type { PermissionVerbCommands } from "./verbs.js";
 import type {
@@ -17,15 +18,13 @@ import type {
   InspectOptions,
   VerifyOptions
 } from "../domains/permission/options.js";
+import { applyPermissionRole } from "../domains/permission/role-apply.js";
 import {
   applyFeature,
   applyFeatureGroup,
   assignPermission,
-  changedDataRoleFields,
-  changedRoleFields,
   checkUserMenus,
   createContext,
-  findRecordByCode,
   principalRelationResource,
   recordId,
   recordOperation,
@@ -261,81 +260,14 @@ rank 默认 1，并在同一次 --apply 中先创建应用模块、回查，再�
     --role-name 基础只读角色 --group BASIC_ROLE --apply`
     )
     .action(async (options: ApplyRoleOptions) => {
-      const context = await createContext(store, options, root);
-      const [groups, roles] = await Promise.all([
-        context.client.findAll("featureRoleGroup"),
-        context.client.findByPage("featureRole")
-      ]);
-      const group = selectRecord(groups, options.group, "功能角色组");
-      const existing = findRecordByCode(roles, options.roleCode);
-      const desired: PermissionRecord = {
-        ...(existing ?? {}),
-        code: options.roleCode,
-        name: options.roleName,
-        featureRoleGroupId: recordId(group, "功能角色组"),
-        roleType: options.roleType,
-        ignoreParent: options.ignoreParent ?? existing?.ignoreParent ?? false,
-        tenantCode: context.tenantCode
-      };
-      const changedFields = changedRoleFields(existing, desired);
-      const action =
-        existing === undefined
-          ? "create"
-          : changedFields.length > 0
-            ? "update"
-            : "unchanged";
-
-      if (!options.apply || action === "unchanged") {
-        printValue(
-          {
-            kind: "eadp.permission.functional.apply-role.v1",
-            environment: context.environment,
-            applied: false,
-            action,
-            changedFields,
-            group,
-            before: existing ?? null,
-            desired,
-            verified: action === "unchanged"
-          },
-          options.compact
-        );
-        return;
-      }
-
-      const saved = await context.client.save("featureRole", desired);
-      const operationId = action === "create"
-        ? await recordOperation(store, context.environment, "eadp permission apply functional-role", {
-            type: "create-entity",
-            service: "sei-basic",
-            resource: "featureRole",
-            entityId: recordId(saved, "功能角色"),
-            expected: desired,
-            deleteMethod: "DELETE"
-          })
-        : undefined;
-      const verifiedRole = await context.client.findFeatureRoleByCode(options.roleCode);
-      const verified =
-        verifiedRole !== null &&
-        changedRoleFields(verifiedRole, desired).length === 0;
-      if (!verified) {
-        throw new CliError(`功能角色写入后回查失败：${options.roleCode}`);
-      }
+      const runtime = getRuntimeOptions(root);
       printValue(
-        {
-          kind: "eadp.permission.functional.apply-role.v1",
-          environment: context.environment,
-          applied: true,
-          action,
-          changedFields,
-          group,
-          before: existing ?? null,
-          saved,
-          ...(operationId ? { operationId } : {}),
-          verified,
-          verifiedRole
-        },
-        options.compact
+        await applyPermissionRole(store, {
+          ...options,
+          roleKind: "functional",
+          timeoutMs: runtime.timeoutMs
+        }),
+        runtime.compact
       );
     });
 
@@ -544,81 +476,14 @@ publicUserType）会跳过。默认只预览，--apply 只新增缺失关系，�
     --role-name 组织只读角色 --group ORG_ROLE --apply`
     )
     .action(async (options: ApplyDataRoleOptions) => {
-      const context = await createContext(store, options, root);
-      const groups = await context.client.findAll("dataRoleGroup");
-      const roles = await context.client.findDataRoles(groups);
-      const group = selectRecord(groups, options.group, "数据角色组");
-      const existing = findRecordByCode(roles, options.roleCode);
-      const desired: PermissionRecord = {
-        ...(existing ?? {}),
-        code: options.roleCode,
-        name: options.roleName,
-        dataRoleGroupId: recordId(group, "数据角色组"),
-        ignoreParent: options.ignoreParent ?? existing?.ignoreParent ?? false,
-        tenantCode: context.tenantCode
-      };
-      const changedFields = changedDataRoleFields(existing, desired);
-      const action =
-        existing === undefined
-          ? "create"
-          : changedFields.length > 0
-            ? "update"
-            : "unchanged";
-
-      if (!options.apply || action === "unchanged") {
-        printValue(
-          {
-            kind: "eadp.permission.data.apply-role.v1",
-            environment: context.environment,
-            applied: false,
-            action,
-            changedFields,
-            group,
-            before: existing ?? null,
-            desired,
-            verified: action === "unchanged"
-          },
-          options.compact
-        );
-        return;
-      }
-
-      const saved = await context.client.save("dataRole", desired);
-      const operationId = action === "create"
-        ? await recordOperation(store, context.environment, "eadp permission apply data-role", {
-            type: "create-entity",
-            service: "sei-basic",
-            resource: "dataRole",
-            entityId: recordId(saved, "数据角色"),
-            expected: desired,
-            deleteMethod: "DELETE"
-          })
-        : undefined;
-      const verifiedRole = findRecordByCode(
-        await context.client.findDataRoles(),
-        options.roleCode
-      );
-      const verified =
-        verifiedRole !== undefined &&
-        changedDataRoleFields(verifiedRole, desired).length === 0;
-      if (!verified) {
-        throw new CliError(`数据角色写入后回查失败：${options.roleCode}`);
-      }
+      const runtime = getRuntimeOptions(root);
       printValue(
-        {
-          kind: "eadp.permission.data.apply-role.v1",
-          environment: context.environment,
-          applied: true,
-          action,
-          changedFields,
-          group,
-          before: existing ?? null,
-          saved,
-          ...(operationId ? { operationId } : {}),
-          verified,
-          verifiedRole
-        },
-        options.compact
+        await applyPermissionRole(store, {
+          ...options,
+          roleKind: "data",
+          timeoutMs: runtime.timeoutMs
+        }),
+        runtime.compact
       );
     });
 

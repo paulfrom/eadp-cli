@@ -2,22 +2,16 @@ import { readFile, writeFile } from "node:fs/promises";
 import { CliError } from "../../errors.js";
 import type { ResourceClient, ResourceRecord } from "../../resource/core/client.js";
 import {
-  DependencyResolutionError,
-  RecordMappingError,
   type BlockingIssue,
   type MissingDependency
 } from "../../resource/core/errors.js";
 import { selectFlow } from "../bpm/selection.js";
-import { inspectCanonicalGraph } from "./analysis.js";
+import { definitionName } from "./definition.js";
 import {
-  analyzeGraphConditions,
-  analyzeRemoteGraphConditions,
-  readConditionProperties,
-  type ConditionExpressionValidationCache,
-  type ConditionProperty
-} from "./conditions.js";
-import { hydrate, stableStringify, toCanonical } from "./graph.js";
-import { withDesignerEdgeGeometry } from "./edge-geometry.js";
+  evaluateGraphDrafts,
+  type ConditionExpressionCounts
+} from "./evaluation.js";
+import { stableStringify, toCanonical } from "./graph.js";
 import { graphReferences } from "./references.js";
 import { planGraphDraft, readFlowDesign, verifyGraphDrafts } from "./transfer.js";
 import { diffCanonicalGraphs, graphSize, type CanonicalGraphDiff, type GraphSize } from "./diff.js";
@@ -46,11 +40,7 @@ export interface GraphImportChange {
   warnings?: BlockingIssue[];
   missingDependencies?: MissingDependency[];
   /** Designer-compatible server validation counts for this graph. */
-  conditionExpressions?: {
-    attempted: number;
-    validated: number;
-    failed: number;
-  };
+  conditionExpressions?: ConditionExpressionCounts;
   /** Canonical string used for comparison and verification. */
   canonical: string;
   /** Design payload for the target environment; only for writable changes. */
@@ -85,11 +75,7 @@ export interface GraphValidationResult {
     checked: boolean;
     businessEntity?: string;
     propertyCount?: number;
-    expressionValidation?: {
-      attempted: number;
-      validated: number;
-      failed: number;
-    };
+    expressionValidation?: ConditionExpressionCounts;
   };
   graphs: GraphValidationEntry[];
 }
@@ -267,7 +253,7 @@ export async function diffGraphDrafts(
   }
   const remoteByName = new Map<string, GraphDraft>();
   for (const draft of remote.graphs) {
-    const key = draft.name.toLowerCase();
+    const key = definitionName(draft.name);
     if (remoteByName.has(key)) {
       throw new CliError(`环境中存在同名流程定义，无法唯一比较：${draft.name}`, 1, {
         code: "INVALID_ARGUMENT"
@@ -278,7 +264,7 @@ export async function diffGraphDrafts(
   const graphs: GraphDraftDiffEntry[] = [];
   const localNames = new Set<string>();
   for (const draft of file.graphs) {
-    const key = draft.name.toLowerCase();
+    const key = definitionName(draft.name);
     if (localNames.has(key)) throw new CliError(`流程图文件中存在同名流程定义：${draft.name}`);
     localNames.add(key);
     const match = remoteByName.get(key);
@@ -291,7 +277,7 @@ export async function diffGraphDrafts(
     });
   }
   for (const draft of remote.graphs) {
-    if (localNames.has(draft.name.toLowerCase())) continue;
+    if (localNames.has(definitionName(draft.name))) continue;
     graphs.push({
       name: draft.name,
       action: "remote-only",
@@ -321,143 +307,31 @@ export async function validateGraphDrafts(
 ): Promise<GraphValidationResult> {
   const refs = graphReferences(client);
   const flow = await findFlowType(refs, file.flow);
-  const flowTypeId = flow ? requiredText(flow.id, "目标流程类型缺少 ID") : undefined;
-  const conditions = await loadFlowConditionProperties(client, refs, flow);
-  const expressionCache: ConditionExpressionValidationCache = new Map();
-  const expressionValidation = { attempted: 0, validated: 0, failed: 0 };
-  const entries: GraphValidationEntry[] = [];
-  for (const draft of file.graphs) {
-    const canonical = stableStringify(draft.graph);
-    const verdict = inspectCanonicalGraph(canonical);
-    const blockingIssues = [...verdict.blockingIssues];
-    const designIssues = [...verdict.designIssues];
-    const warnings = [...verdict.warnings];
-    const missingDependencies: MissingDependency[] = [];
-    if (conditions.warning) warnings.push(conditions.warning);
-    if (flowTypeId && blockingIssues.length === 0) {
-      try {
-        await hydrate(canonical, refs, { flowTypeId });
-      } catch (error) {
-        collectIssues(error, blockingIssues, missingDependencies);
-      }
-    }
-    if (conditions.properties.length > 0) {
-      const conditionVerdict = analyzeGraphConditions(canonical, conditions.properties);
-      designIssues.push(...conditionVerdict.designIssues);
-      warnings.push(...conditionVerdict.warnings);
-      if (flowTypeId) {
-        const remote = await analyzeRemoteGraphConditions(
-          client,
-          flowTypeId,
-          canonical,
-          conditions.properties,
-          expressionCache
-        );
-        designIssues.push(...remote.designIssues);
-        warnings.push(...remote.warnings);
-        expressionValidation.attempted += remote.attempted;
-        expressionValidation.validated += remote.validated;
-        expressionValidation.failed += remote.failed;
-      }
-    }
-    const designValid = designIssues.length === 0;
-    entries.push({
-      name: draft.name,
-      nodes: nodeCount(canonical),
-      valid: blockingIssues.length === 0 &&
-        missingDependencies.length === 0 &&
+  const evaluation = await evaluateGraphDrafts(client, refs, flow, file.graphs, {
+    checkHydration: true
+  });
+  const entries: GraphValidationEntry[] = evaluation.graphs.map((graph) => {
+    const designValid = graph.designIssues.length === 0;
+    return {
+      name: graph.name,
+      nodes: graph.nodes,
+      valid: graph.blockingIssues.length === 0 &&
+        graph.missingDependencies.length === 0 &&
         (!options.strict || designValid),
       designValid,
-      blockingIssues,
-      designIssues,
-      warnings,
-      missingDependencies
-    });
-  }
+      blockingIssues: graph.blockingIssues,
+      designIssues: graph.designIssues,
+      warnings: graph.warnings,
+      missingDependencies: graph.missingDependencies
+    };
+  });
   return {
     flow: file.flow,
     flowTypeFound: flow !== undefined,
     valid: flow !== undefined && entries.every((entry) => entry.valid),
     designValid: flow !== undefined && entries.every((entry) => entry.designValid),
-    conditions: {
-      checked: conditions.properties.length > 0,
-      ...(conditions.businessEntity === undefined
-        ? {}
-        : { businessEntity: conditions.businessEntity }),
-      ...(conditions.properties.length === 0
-        ? {}
-        : { propertyCount: conditions.properties.length, expressionValidation })
-    },
+    conditions: evaluation.conditions,
     graphs: entries
-  };
-}
-
-interface FlowConditionProperties {
-  properties: ConditionProperty[];
-  businessEntity?: string;
-  warning?: BlockingIssue;
-}
-
-/**
- * Load the condition fields the target business entity publishes. A failure is
- * reported as a warning so the graph verdict stays visible; the message keeps
- * the original error so nothing is hidden.
- */
-async function loadFlowConditionProperties(
-  client: ResourceClient,
-  refs: ReturnType<typeof graphReferences>,
-  flow: ResourceRecord | undefined
-): Promise<FlowConditionProperties> {
-  if (!flow) return { properties: [] };
-  const entityId = typeof flow.businessEntityId === "string"
-    ? flow.businessEntityId.trim()
-    : "";
-  if (entityId === "") {
-    return {
-      properties: [],
-      warning: conditionWarning("目标流程类型未绑定业务实体，无法读取系统判定条件")
-    };
-  }
-  const entities = await refs.businessEntities();
-  const entity = entities.find((item) => item.id === entityId);
-  const entityCode = typeof entity?.code === "string" ? entity.code.trim() : "";
-  if (entityCode === "") {
-    return {
-      properties: [],
-      warning: conditionWarning("目标流程类型的业务实体缺少 code，无法读取系统判定条件")
-    };
-  }
-  try {
-    const properties = await readConditionProperties(client, entityCode);
-    if (properties.length === 0) {
-      return {
-        properties,
-        businessEntity: entityCode,
-        warning: conditionWarning(
-          `目标业务实体 ${entityCode} 未发布任何判定条件字段，无法校验网关条件`
-        )
-      };
-    }
-    return { properties, businessEntity: entityCode };
-  } catch (error) {
-    return {
-      properties: [],
-      businessEntity: entityCode,
-      warning: conditionWarning(`读取系统判定条件失败：${errorMessage(error)}`)
-    };
-  }
-}
-
-function conditionWarning(message: string): BlockingIssue {
-  return {
-    resource: "bpm-flow-graph",
-    field: "graph",
-    reason: "invalid",
-    message,
-    code: "CONDITION_CATALOG_UNAVAILABLE",
-    severity: "warning",
-    scope: "graph",
-    fix: "确认目标环境的业务实体已发布条件属性，并检查 conBusinessEntity/getConditionPropertiesExplain 是否可用"
   };
 }
 
@@ -484,52 +358,32 @@ export async function planGraphImport(
     .filter((definition) => definition.flowTypeId === flowTypeId);
   const names = new Map<string, number>();
   for (const draft of file.graphs) {
-    names.set(draft.name, (names.get(draft.name) ?? 0) + 1);
+    const name = definitionName(draft.name);
+    names.set(name, (names.get(name) ?? 0) + 1);
   }
   for (const [name, count] of names) {
     if (count > 1) throw new CliError(`流程图文件中存在同名流程定义：${name}`);
   }
 
   const changes: GraphImportChange[] = [];
-  const conditions = await loadFlowConditionProperties(client, refs, flow);
-  const expressionCache: ConditionExpressionValidationCache = new Map();
-  for (const draft of file.graphs) {
-    const canonical = withDesignerEdgeGeometry(stableStringify(draft.graph));
-    const verdict = inspectCanonicalGraph(canonical);
-    const designIssues = [...verdict.designIssues];
-    const warnings = [...verdict.warnings];
-    let conditionExpressions: GraphImportChange["conditionExpressions"];
-    if (conditions.warning) warnings.push(conditions.warning);
-    if (conditions.properties.length > 0) {
-      const conditionVerdict = analyzeGraphConditions(canonical, conditions.properties);
-      designIssues.push(...conditionVerdict.designIssues);
-      warnings.push(...conditionVerdict.warnings);
-      const remote = await analyzeRemoteGraphConditions(
-        client,
-        flowTypeId,
-        canonical,
-        conditions.properties,
-        expressionCache
-      );
-      designIssues.push(...remote.designIssues);
-      warnings.push(...remote.warnings);
-      conditionExpressions = {
-        attempted: remote.attempted,
-        validated: remote.validated,
-        failed: remote.failed
-      };
-    }
+  const evaluation = await evaluateGraphDrafts(client, refs, flow, file.graphs, {
+    designerEdgeGeometry: true
+  });
+  for (const graph of evaluation.graphs) {
+    const { canonical } = graph;
     const blockingIssues = options.strict
-      ? [...verdict.blockingIssues, ...designIssues]
-      : [...verdict.blockingIssues];
+      ? [...graph.blockingIssues, ...graph.designIssues]
+      : [...graph.blockingIssues];
     const extra = {
-      ...(designIssues.length === 0 ? {} : { designIssues }),
-      ...(warnings.length === 0 ? {} : { warnings }),
-      ...(conditionExpressions === undefined ? {} : { conditionExpressions })
+      ...(graph.designIssues.length === 0 ? {} : { designIssues: graph.designIssues }),
+      ...(graph.warnings.length === 0 ? {} : { warnings: graph.warnings }),
+      ...(graph.conditionExpressions === undefined
+        ? {}
+        : { conditionExpressions: graph.conditionExpressions })
     };
     if (blockingIssues.length > 0) {
       changes.push({
-        name: draft.name,
+        name: graph.name,
         action: "blocked",
         changedFields: [],
         blockingIssues,
@@ -542,7 +396,7 @@ export async function planGraphImport(
       flow: code,
       flowTypeId,
       definitions,
-      name: draft.name,
+      name: graph.name,
       canonical
     });
     changes.push({
@@ -583,11 +437,11 @@ export async function verifyGraphImport(
   plan: GraphImportPlan
 ): Promise<GraphVerificationReport> {
   const results = await verifyGraphDrafts(client, plan.flow, plan.changes);
-  const byName = new Map(results.map((result) => [result.name, result]));
+  const byName = new Map(results.map((result) => [definitionName(result.name), result]));
   const graphs: GraphVerificationEntry[] = [];
   for (const change of plan.changes) {
     if (change.action === "blocked") continue;
-    const result = byName.get(change.name)!;
+    const result = byName.get(definitionName(change.name))!;
     const entry: GraphVerificationEntry = {
       name: change.name,
       ...(result.definitionId === undefined ? {} : { definitionId: result.definitionId }),
@@ -680,37 +534,6 @@ function normalizeGraphValue(value: unknown, index: number): ResourceRecord {
     }
   }
   throw new CliError(`流程图文件 graphs[${index}] 缺少合法的 graph（JSON 对象或字符串）`);
-}
-
-function collectIssues(
-  error: unknown,
-  blockingIssues: BlockingIssue[],
-  missingDependencies: MissingDependency[]
-): void {
-  if (error instanceof DependencyResolutionError) {
-    missingDependencies.push(...error.missingDependencies);
-    return;
-  }
-  if (error instanceof RecordMappingError) {
-    blockingIssues.push(...error.blockingIssues);
-    return;
-  }
-  if (error instanceof CliError) {
-    blockingIssues.push({
-      resource: "bpm-flow-graph",
-      field: "graph",
-      reason: "invalid",
-      message: error.message
-    });
-    return;
-  }
-  throw error;
-}
-
-function nodeCount(canonical: string): number {
-  const graph = JSON.parse(canonical) as ResourceRecord;
-  const process = isRecord(graph.process) ? graph.process : undefined;
-  return process && isRecord(process.nodes) ? Object.keys(process.nodes).length : 0;
 }
 
 function requiredText(value: unknown, message: string): string {

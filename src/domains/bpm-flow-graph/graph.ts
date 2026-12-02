@@ -121,51 +121,17 @@ export async function toCanonical(
 
   const nodes = requireRecord(process.nodes, issues, "流程图缺少 process.nodes 对象");
   if (!nodes) throw new RecordMappingError(issues);
-  const nodeKeys = new Set(Object.keys(nodes));
-  let startCount = 0;
-  let endCount = 0;
 
   for (const [key, value] of Object.entries(nodes)) {
-    if (!isRecord(value)) {
-      pushIssue(issues, GRAPH_RESOURCE, "process.nodes", key, `节点 ${key} 不是对象`);
-      continue;
-    }
+    if (!isRecord(value)) continue;
     const node = deepClone(value);
     nodes[key] = node;
 
-    const id = text(node.id);
-    if (!id) {
-      pushIssue(issues, GRAPH_RESOURCE, "id", key, `节点 ${key} 缺少 id`);
-    } else if (id !== key) {
-      pushIssue(issues, GRAPH_RESOURCE, "id", id, `节点 ${key} 的 id 与键不一致`);
-    }
-    const resolution = resolveNodeKind(node);
-    const rule = resolution.rule;
-    for (const nodeIssue of resolution.issues) {
-      pushIssue(issues, GRAPH_RESOURCE, nodeIssue.field ?? "type", key, nodeIssue.message);
-    }
-    if (rule?.migration.policy === "blocked") {
-      pushIssue(issues, GRAPH_RESOURCE, "type", key,
-        rule.migration.reason ?? `节点 ${key} 的 ${rule.kind} 不支持跨环境迁移`);
-    }
-    if (rule?.kind === "StartEvent") startCount += 1;
-    if (rule?.kind === "EndEvent" || rule?.kind === "TerminateEndEvent") endCount += 1;
-    if (!text(node.name)) {
-      pushIssue(issues, GRAPH_RESOURCE, "name", key, `节点 ${key} 缺少 name`);
-    }
-
-    mapNodeTargets(node, key, nodeKeys, issues);
+    normalizeNodeTargets(node);
     delete node.flowNewPosition;
     delete node.flowOldPosition;
 
     const config = nodeConfigOf(node, key, issues);
-    if (hasContent(config.smartAudit) ||
-        hasContent(config.ruleConfig) ||
-        (isRecord(config.smartAudit) && hasContent(config.smartAudit.ruleConfig))) {
-      pushIssue(issues, GRAPH_RESOURCE, "smartAudit", key,
-        `节点 ${key} 配置了智能审核/规则检查，v1 不支持跨环境迁移`);
-    }
-
     if (isRecord(config.normal)) {
       mapServiceReference(config.normal, "serviceTaskId", "serviceTaskUrl", interfacesById, issues);
       mapPageReference(config.normal, pagesById, issues, key);
@@ -197,30 +163,13 @@ export async function toCanonical(
     }
 
     config.notify = await canonicalNotify(config.notify, pagesById, interfacesById, refs, issues, key);
-
-    if (rule?.executor?.required) {
-      const executors = config.executor;
-      if (!Array.isArray(executors) || executors.length === 0) {
-        pushIssue(issues, GRAPH_RESOURCE, "executor", key, `用户任务 ${key} 缺少执行人`);
-      }
-      if (!isRecord(config.normal) || !(text(config.normal.id) ?? text(config.normal.pageUrl))) {
-        pushIssue(issues, GRAPH_RESOURCE, "nodeConfig.normal.id", key,
-          `用户任务 ${key} 缺少 normal.id 页面`);
-      }
-    }
   }
-
-  if (startCount !== 1) {
-    pushIssue(issues, GRAPH_RESOURCE, "StartEvent", null,
-      `流程图必须且只能有 1 个 StartEvent（实际 ${startCount} 个）`);
-  }
-  if (endCount < 1) {
-    pushIssue(issues, GRAPH_RESOURCE, "EndEvent", null, "流程图至少需要 1 个 EndEvent");
-  }
-  if (issues.length > 0) throw new RecordMappingError(issues);
 
   root.process = process;
-  return stableStringify(root);
+  const canonical = stableStringify(root);
+  issues.push(...inspectCanonicalGraph(canonical).blockingIssues);
+  if (issues.length > 0) throw new RecordMappingError(issues);
+  return canonical;
 }
 
 /**
@@ -390,11 +339,6 @@ async function canonicalExecutors(
       continue;
     }
     const type = text(entry.type) ?? userType;
-    if (type === "ProjectPosition" || userType === "ProjectPosition") {
-      pushIssue(issues, GRAPH_RESOURCE, "executor.userType", nodeKey,
-        `节点 ${nodeKey} 使用了项目岗位（ProjectPosition），v1 不支持跨环境迁移`);
-      continue;
-    }
     switch (userType) {
       case "Person": {
         const codes = await canonicalCodeList(
@@ -482,8 +426,10 @@ async function canonicalExecutors(
         break;
       }
       default:
-        pushIssue(issues, GRAPH_RESOURCE, "executor.userType", userType,
-          `节点 ${nodeKey} 的执行人类型不受支持：${userType}`);
+        // Preserve the type so canonical validation owns migration policy.
+        // Unknown raw executor shapes cannot be ID-mapped, but are still
+        // diagnosable without silently dropping the entry.
+        result.push({ type, userType });
         break;
     }
   }
@@ -710,30 +656,11 @@ async function canonicalPositionCodes(
   return codes;
 }
 
-function mapNodeTargets(
-  node: RecordValue,
-  nodeKey: string,
-  nodeKeys: Set<string>,
-  issues: BlockingIssue[]
-): void {
+function normalizeNodeTargets(node: RecordValue): void {
   const targets = node.target;
-  if (!Array.isArray(targets)) {
-    pushIssue(issues, GRAPH_RESOURCE, "target", nodeKey, `节点 ${nodeKey} 缺少 target 数组`);
-    return;
-  }
+  if (!Array.isArray(targets)) return;
   for (const target of targets) {
-    if (!isRecord(target)) {
-      pushIssue(issues, GRAPH_RESOURCE, "target", nodeKey, `节点 ${nodeKey} 的连线不是对象`);
-      continue;
-    }
-    const targetId = text(target.targetId);
-    if (!targetId) {
-      pushIssue(issues, GRAPH_RESOURCE, "target.targetId", nodeKey, `节点 ${nodeKey} 的连线缺少 targetId`);
-    } else if (!nodeKeys.has(targetId)) {
-      pushIssue(issues, GRAPH_RESOURCE, "target.targetId", targetId,
-        `节点 ${nodeKey} 的连线目标不存在：${targetId}`);
-    }
-    target.uel = normalizeUel(target.uel);
+    if (isRecord(target)) target.uel = normalizeUel(target.uel);
   }
 }
 
@@ -1230,14 +1157,6 @@ function pushIssue(
     return;
   }
   issues.push({ resource, field, reason: "invalid", message, value });
-}
-
-function hasContent(value: unknown): boolean {
-  if (value === undefined || value === null) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isRecord(value)) return Object.keys(value).length > 0;
-  if (typeof value === "string") return value.trim() !== "";
-  return true;
 }
 
 function isEmptyRecord(value: unknown): boolean {

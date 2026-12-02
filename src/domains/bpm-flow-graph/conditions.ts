@@ -3,10 +3,10 @@ import type { ResourceClient, ResourceRecord } from "../../resource/core/client.
 import type { BlockingIssue } from "../../resource/core/errors.js";
 import { selectFlow } from "../bpm/selection.js";
 import {
+  ConditionExpressionValidationAdapter,
   conditionExpressionBody,
   conditionExpressionsMatch,
-  extractUnknownPropertyNames,
-  validateConditionExpression
+  extractUnknownPropertyNames
 } from "./expression.js";
 import { resolveNodeKind } from "./node-catalog.js";
 import { graphReferences } from "./references.js";
@@ -409,20 +409,15 @@ export interface RemoteConditionAnalysis extends ConditionAnalysis {
   failed: number;
 }
 
-/** Cache by expression text so repeated branches are validated only once. */
-export type ConditionExpressionValidationCache = Map<string, Promise<string | undefined>>;
-
 /**
  * Apply the designer's server-side JUEL validation to every locally plausible
  * expression. Unknown variables and malformed wrappers are already reported by
  * local analysis, so those expressions are not sent a second time.
  */
 export async function analyzeRemoteGraphConditions(
-  client: ResourceClient,
-  flowTypeId: string,
+  validator: ConditionExpressionValidationAdapter,
   canonical: string,
-  properties: readonly ConditionProperty[],
-  cache: ConditionExpressionValidationCache = new Map()
+  properties: readonly ConditionProperty[]
 ): Promise<RemoteConditionAnalysis> {
   const designIssues: BlockingIssue[] = [];
   const knownCodes = new Set(properties.map((property) => property.code));
@@ -438,22 +433,7 @@ export async function analyzeRemoteGraphConditions(
       continue;
     }
     attempted += 1;
-    let pending = cache.get(expression);
-    if (!pending) {
-      pending = validateConditionExpression(client, flowTypeId, expression)
-        .then(() => undefined)
-        .catch((error: unknown) => {
-          // A ResultData(success=false) is the validator's normal negative
-          // answer. Transport/HTTP failures must stop the command instead of
-          // being misreported as an invalid expression or followed by writes.
-          if (error instanceof CliError && error.message.startsWith("EADP 请求失败：")) {
-            return error.message;
-          }
-          throw error;
-        });
-      cache.set(expression, pending);
-    }
-    const failure = await pending;
+    const failure = await validator.validate(expression);
     if (failure === undefined) {
       validated += 1;
       continue;

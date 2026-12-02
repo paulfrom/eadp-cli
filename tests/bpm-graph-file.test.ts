@@ -605,6 +605,69 @@ describe("bpm graph 文件通道", () => {
     expect(target.saveCalls).toHaveLength(0);
   });
 
+  it("远端 Foo 与本地 foo 在 diff 和 import 中都作为不同定义", async () => {
+    const { fixture, target, file } = await setup();
+    await runCommand(fixture.program(), [
+      "bpm", "graph", "export", "--env", "source", "--flow", "TBS_PROJECT", "--out", file
+    ]);
+    const content = JSON.parse(await readFile(file, "utf8")) as RecordValue;
+    (content.graphs as RecordValue[])[0]!.name = "foo";
+    await writeFile(file, JSON.stringify(content), "utf8");
+    target.definitions.push({
+      id: "target-def-Foo", name: "Foo", flowTypeId: "target-flow",
+      defKey: "BPM_target-def-Foo", lastVersionId: "target-version-Foo"
+    });
+    target.versions.set("target-def-Foo", {
+      id: "target-version-Foo", flowDefinitionId: "target-def-Foo",
+      defKey: "BPM_target-def-Foo", name: "Foo", versionCode: 1,
+      defJson: JSON.stringify(graph("target-flow", "target-page", "target-user"))
+    });
+
+    const diff = JSON.parse(await runCommand(fixture.program(), [
+      "bpm", "graph", "diff", "--file", file, "--env", "target", "--flow", "TBS_PROJECT"
+    ])) as RecordValue;
+    expect(diff.summary).toMatchObject({
+      create: 1, update: 0, unchanged: 0, "remote-only": 1
+    });
+    expect(diff.graphs).toEqual([
+      expect.objectContaining({ name: "foo", action: "create" }),
+      expect.objectContaining({ name: "Foo", action: "remote-only" })
+    ]);
+
+    const imported = JSON.parse(await runCommand(fixture.program(), [
+      "bpm", "graph", "import", "--env", "target", "--flow", "TBS_PROJECT", "--file", file
+    ])) as RecordValue;
+    expect(imported.summary).toMatchObject({ create: 1, update: 0, unchanged: 0, blocked: 0 });
+    expect(imported.changes).toEqual([
+      expect.objectContaining({ name: "foo", action: "create" })
+    ]);
+    expect(target.saveCalls).toHaveLength(0);
+  });
+
+  it("完全同名定义重复仍阻断 diff 与 import，trim 不放宽同名约束", async () => {
+    const { fixture, target, file } = await setup();
+    await runCommand(fixture.program(), [
+      "bpm", "graph", "export", "--env", "source", "--flow", "TBS_PROJECT", "--out", file
+    ]);
+    const content = JSON.parse(await readFile(file, "utf8")) as RecordValue;
+    const draft = (content.graphs as RecordValue[])[0]!;
+    content.graphs = [
+      { ...draft, name: "Foo" },
+      { ...draft, name: " Foo " }
+    ];
+    await writeFile(file, JSON.stringify(content), "utf8");
+
+    const diffError = await runExpectError(fixture.program(), [
+      "bpm", "graph", "diff", "--file", file, "--env", "target", "--flow", "TBS_PROJECT"
+    ]);
+    expect(diffError).toContain("流程图文件中存在同名流程定义");
+    const importError = await runExpectError(fixture.program(), [
+      "bpm", "graph", "import", "--env", "target", "--flow", "TBS_PROJECT", "--file", file
+    ]);
+    expect(importError).toContain("流程图文件中存在同名流程定义");
+    expect(target.saveCalls).toHaveLength(0);
+  });
+
   it("layout --write --check 对 golden sample 自动布点后穿节点/交叉/重叠均为 0", async () => {
     const { fixture } = await setup();
     const file = join(fixture.directory, "golden.json");

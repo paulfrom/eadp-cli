@@ -1080,46 +1080,6 @@ export function sameFeatureValue(field: string, left: unknown, right: unknown): 
   return left === right;
 }
 
-export function changedRoleFields(
-  before: PermissionRecord | undefined,
-  desired: PermissionRecord
-): string[] {
-  if (!before) {
-    return [
-      "code",
-      "name",
-      "featureRoleGroupId",
-      "roleType",
-      "ignoreParent",
-      ...(desired.tenantCode === undefined ? [] : ["tenantCode"])
-    ];
-  }
-  return [
-    "code",
-    "name",
-    "featureRoleGroupId",
-    "roleType",
-    "ignoreParent",
-    ...(desired.tenantCode === undefined ? [] : ["tenantCode"])
-  ].filter((field) => before[field] !== desired[field]);
-}
-
-export function changedDataRoleFields(
-  before: PermissionRecord | undefined,
-  desired: PermissionRecord
-): string[] {
-  const fields = [
-    "code",
-    "name",
-    "dataRoleGroupId",
-    "ignoreParent",
-    ...(desired.tenantCode === undefined ? [] : ["tenantCode"])
-  ];
-  if (!before) {
-    return fields;
-  }
-  return fields.filter((field) => before[field] !== desired[field]);
-}
 
 export function uniqueRecords(
   records: PermissionRecord[],

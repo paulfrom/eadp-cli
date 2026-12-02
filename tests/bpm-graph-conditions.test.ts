@@ -7,6 +7,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CliError } from "../src/errors.js";
+import type { ResourceClient } from "../src/resource/core/client.js";
+import { ConditionExpressionValidationAdapter } from "../src/domains/bpm-flow-graph/expression.js";
 import {
   analyzeGraphConditions,
   buildConditionExpression,
@@ -353,6 +356,35 @@ describe("bpm graph 系统判定条件", () => {
     expect(fixture.server("target").count("POST", /\/defFlowVersion\/saveOrDeploy$/)).toBe(0);
   });
 
+  it("validate 与 import 对同一图给出一致的条件诊断", async () => {
+    const fixture = await setup();
+    const file = await writeGraphFile(
+      fixture.directory,
+      gatewayGraph("#{fileType==}", "文件类型==")
+    );
+    const validated = JSON.parse(await runCommand(fixture.program(), [
+      "bpm", "graph", "validate", "--env", "target", "--file", file
+    ])) as RecordValue;
+    const preview = JSON.parse(await runCommand(fixture.program(), [
+      "bpm", "graph", "import", "--env", "target", "--flow", "TBS_PROJECT", "--file", file
+    ])) as RecordValue;
+
+    const validationEntry = (validated.graphs as RecordValue[])[0]!;
+    const importEntry = (preview.changes as RecordValue[])[0]!;
+    const conditionIssues = (entry: RecordValue) =>
+      (entry.designIssues as RecordValue[]).filter((issue) =>
+        String(issue.code).startsWith("CONDITION_")
+      );
+    expect(conditionIssues(validationEntry)).toEqual([
+      expect.objectContaining({ code: "CONDITION_EXPRESSION_INVALID" })
+    ]);
+    expect(conditionIssues(importEntry)).toEqual(conditionIssues(validationEntry));
+    expect(importEntry.conditionExpressions).toEqual(
+      (validated.conditions as RecordValue).expressionValidation
+    );
+    expect(fixture.server("target").count("POST", /\/defFlowVersion\/saveOrDeploy$/)).toBe(0);
+  });
+
   it("表达式校验发生 HTTP 故障时终止导入且不写草稿", async () => {
     const fixture = await setup();
     const file = await writeGraphFile(
@@ -365,6 +397,62 @@ describe("bpm graph 系统判定条件", () => {
     ]);
     expect(message).toContain("HTTP 500");
     expect(fixture.server("target").count("POST", /\/defFlowVersion\/saveOrDeploy$/)).toBe(0);
+  });
+
+  it("远端表达式校验 adapter 仅在同一目标流程的操作内去重", async () => {
+    const requests: RecordValue[] = [];
+    const client = {
+      invoke: async (path: string, method: string, body: unknown) => {
+        expect(path).toBe("conBusinessEntity/validateExpression");
+        expect(method).toBe("POST");
+        requests.push(body as RecordValue);
+        return null;
+      }
+    } as unknown as ResourceClient;
+    const expression = "#{fileType==\"信用-客户\"}";
+    const firstOperation = new ConditionExpressionValidationAdapter(client, "flow-1");
+
+    await Promise.all([
+      firstOperation.validate(expression),
+      firstOperation.validate(expression)
+    ]);
+    await expect(firstOperation.validate(expression)).resolves.toBeUndefined();
+    expect(firstOperation.serverCalls).toBe(1);
+    expect(requests).toEqual([{ flowTypeId: "flow-1", expression }]);
+
+    const secondOperation = new ConditionExpressionValidationAdapter(client, "flow-2");
+    await expect(secondOperation.validate(expression)).resolves.toBeUndefined();
+    expect(secondOperation.serverCalls).toBe(1);
+    expect(requests).toEqual([
+      { flowTypeId: "flow-1", expression },
+      { flowTypeId: "flow-2", expression }
+    ]);
+  });
+
+  it("远端表达式校验 adapter 区分表达式否定与 HTTP 故障", async () => {
+    const httpFailure = new CliError("HTTP 500：validation unavailable", 1, {
+      code: "EADP_REQUEST_FAILED"
+    });
+    const client = {
+      invoke: async (_path: string, _method: string, body: unknown) => {
+        const expression = (body as RecordValue).expression;
+        if (expression === "#{fileType==}") {
+          throw new CliError("EADP 请求失败：表达式语法错误", 1, {
+            code: "EADP_REQUEST_FAILED"
+          });
+        }
+        throw httpFailure;
+      }
+    } as unknown as ResourceClient;
+    const validator = new ConditionExpressionValidationAdapter(client, "flow-1");
+
+    await expect(validator.validate("#{fileType==}"))
+      .resolves.toBe("EADP 请求失败：表达式语法错误");
+    await expect(validator.validate("#{fileType==}"))
+      .resolves.toBe("EADP 请求失败：表达式语法错误");
+    expect(validator.serverCalls).toBe(1);
+    await expect(validator.validate("#{fileType!=}")).rejects.toBe(httpFailure);
+    expect(validator.serverCalls).toBe(2);
   });
 
   it("启动条件和网关使用相同表达式时只远程校验一次", async () => {

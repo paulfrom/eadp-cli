@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { inspectCanonicalGraph } from "../src/domains/bpm-flow-graph/analysis.js";
+import { toCanonical } from "../src/domains/bpm-flow-graph/graph.js";
+import type { BpmGraphReferences } from "../src/domains/bpm-flow-graph/references.js";
+import {
+  RecordMappingError,
+  type BlockingIssue
+} from "../src/resource/core/errors.js";
 import {
   CATALOG_VERSION,
   describeNodeRule,
@@ -15,6 +21,48 @@ function page(): RecordValue {
 
 function personExecutor(): RecordValue[] {
   return [{ type: "Person", userType: "Person", employeeCodes: ["E1001"] }];
+}
+
+function designGraph(): RecordValue {
+  const graph = JSON.parse(canonicalGraph({})) as RecordValue;
+  const process = graph.process as RecordValue;
+  const nodes = process.nodes as RecordValue;
+  const config = (nodes.UserTask_2 as RecordValue).nodeConfig as RecordValue;
+  config.normal = { id: "source-page", workPageName: "审批页" };
+  config.executor = [{ type: "Person", userType: "Person", ids: "source-user" }];
+  return graph;
+}
+
+function sourceReferences(): BpmGraphReferences {
+  const pages = [{ id: "source-page", pcUrl: "/tbs/approve" }];
+  const employees = [{ id: "source-user", code: "E1001", userName: "张三" }];
+  return {
+    flowTypes: async () => [],
+    businessEntities: async () => [],
+    flowDefinitions: async () => [],
+    pages: async () => pages,
+    interfaces: async () => [],
+    organizations: async () => [],
+    positionCategories: async () => [],
+    dimensions: async () => [],
+    conditionProperties: async () => [],
+    employeesByIds: async (ids) => employees.filter((row) => ids.includes(row.id)),
+    employeesByCodes: async (codes) => employees.filter((row) => codes.includes(row.code)),
+    positionsByIds: async () => [],
+    positionsByCodes: async () => [],
+    invalidateFlowDefinitions: () => undefined
+  };
+}
+
+async function mappingIssues(graph: RecordValue): Promise<BlockingIssue[]> {
+  let failure: unknown;
+  try {
+    await toCanonical(JSON.stringify(graph), sourceReferences());
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBeInstanceOf(RecordMappingError);
+  return (failure as RecordMappingError).blockingIssues;
 }
 
 function canonicalGraph(task: RecordValue, gateway?: RecordValue): string {
@@ -128,6 +176,76 @@ describe("bpm 节点能力表", () => {
     expect(describeNodeRule(listNodeRules({ kind: "TerminateEndEvent" })[0]!).usage).toMatchObject({
       notFor: expect.arrayContaining(["驳回后返回发起人修改"])
     });
+  });
+});
+
+describe("bpm 规范化与迁移校验一致性", () => {
+  it.each([
+    {
+      name: "StartEvent 数量",
+      code: "START_COUNT",
+      mutate(graph: RecordValue) {
+        const process = graph.process as RecordValue;
+        delete (process.nodes as RecordValue).StartEvent_1;
+      }
+    },
+    {
+      name: "工作界面必填",
+      code: "NODE_PAGE_MISSING",
+      mutate(graph: RecordValue) {
+        const process = graph.process as RecordValue;
+        const nodes = process.nodes as RecordValue;
+        const config = (nodes.UserTask_2 as RecordValue).nodeConfig as RecordValue;
+        config.normal = { name: "经理审批" };
+      }
+    },
+    {
+      name: "执行人必填",
+      code: "NODE_EXECUTOR_MISSING",
+      mutate(graph: RecordValue) {
+        const process = graph.process as RecordValue;
+        const nodes = process.nodes as RecordValue;
+        const config = (nodes.UserTask_2 as RecordValue).nodeConfig as RecordValue;
+        delete config.executor;
+      }
+    },
+    {
+      name: "SmartAudit 迁移阻断",
+      code: "SMART_AUDIT_BLOCKED",
+      mutate(graph: RecordValue) {
+        const process = graph.process as RecordValue;
+        const nodes = process.nodes as RecordValue;
+        const config = (nodes.UserTask_2 as RecordValue).nodeConfig as RecordValue;
+        config.smartAudit = { ruleConfig: { enableRuleCheck: true } };
+      }
+    },
+    {
+      name: "项目岗位执行人阻断",
+      code: "PROJECT_POSITION_BLOCKED",
+      mutate(graph: RecordValue) {
+        const process = graph.process as RecordValue;
+        const nodes = process.nodes as RecordValue;
+        const config = (nodes.UserTask_2 as RecordValue).nodeConfig as RecordValue;
+        config.executor = [{ type: "ProjectPosition", userType: "ProjectPosition", ids: "pmis-1" }];
+      }
+    }
+  ])("$name 使用同一判定与诊断", async ({ code, mutate }) => {
+    const canonical = JSON.parse(canonicalGraph({})) as RecordValue;
+    const design = designGraph();
+    mutate(canonical);
+    mutate(design);
+
+    const canonicalIssues = inspectCanonicalGraph(JSON.stringify(canonical)).blockingIssues;
+    const canonicalIssue = canonicalIssues.find((item) => item.code === code);
+    expect(canonicalIssue).toBeDefined();
+
+    const mappedIssues = await mappingIssues(design);
+    const mappedIssue = mappedIssues.find((item) => item.code === code);
+    expect(mappedIssue).toMatchObject({
+      code,
+      message: canonicalIssue!.message
+    });
+    expect(mappedIssue?.nodeId).toBe(canonicalIssue!.nodeId);
   });
 });
 

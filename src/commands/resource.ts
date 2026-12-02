@@ -22,11 +22,10 @@ import type {
 import {
   ResourceEngine,
   assertMigrationTenants,
-  assertResourceTenant
+  assertResourceTenant,
+  type ResourceQueryCountMode,
+  type ResourceQueryResult
 } from "../resource/core/engine.js";
-import type {
-  SpecialResourceHandler
-} from "../resource/handlers/contracts.js";
 import type { ResourceModuleCatalog } from "../resource/modules/contracts.js";
 
 interface FilterOptions {
@@ -225,67 +224,20 @@ export function registerResourceCommands(
       assertResourceTenant(contract, environment.config.tenantCode, environment.name, "query");
       const runtime = getRuntimeOptions(root);
       const filters = buildResourceFilters(contract, options);
-      const special = getSpecialHandler(loaded.catalog, contract, "query");
-      const countMode: "none" | "count" | "summary" = options.count
+      const countMode: ResourceQueryCountMode = options.count
         ? "count"
         : options.summary
           ? "summary"
           : "none";
-
-      if (countMode !== "none") {
-        if (special?.query && contract.read !== "paged") {
-          const result = await special.query({
-            environment,
-            runtime,
-            filters,
-            ...(options.quick === undefined ? {} : { quick: options.quick })
-          });
-          printValue(
-            {
-              kind: countMode === "count" ? "eadp.resource.count.v1" : "eadp.resource.summary.v1",
-              resource: contract.id,
-              environment: environment.name,
-              count: result.items.length,
-              ...(countMode === "summary" ? { summaryInfo: null } : {}),
-              ...contractIssueFields(loaded)
-            },
-            runtime.compact
-          );
-          return;
-        }
-        const client = createClient(environment, contract.service, runtime.timeoutMs);
-        const counted = await client.countContract(contract, {
-          filters,
-          ...(options.quick === undefined ? {} : { quickSearchValue: options.quick })
-        });
-        printValue(
-          {
-            kind: countMode === "count" ? "eadp.resource.count.v1" : "eadp.resource.summary.v1",
-            resource: contract.id,
-            environment: environment.name,
-            count: counted.count,
-            ...(countMode === "summary" ? { summaryInfo: counted.summaryInfo } : {}),
-            ...contractIssueFields(loaded)
-          },
-          runtime.compact
-        );
+      const client = createClient(environment, contract.service, runtime.timeoutMs);
+      const result = await loaded.engine.query(contract, client, environment.name, {
+        filters,
+        ...(options.quick === undefined ? {} : { quickSearchValue: options.quick }),
+        countMode
+      });
+      if (result.kind !== "eadp.resource.query.v1") {
+        printValue({ ...result, ...contractIssueFields(loaded) }, runtime.compact);
         return;
-      }
-
-      let result: ResourceQueryResult;
-      if (special?.query) {
-        result = await special.query({
-          environment,
-          runtime,
-          filters,
-          ...(options.quick === undefined ? {} : { quick: options.quick })
-        });
-      } else {
-        const client = createClient(environment, contract.service, runtime.timeoutMs);
-        result = await loaded.engine.query(contract, client, environment.name, {
-          filters,
-          ...(options.quick === undefined ? {} : { quickSearchValue: options.quick })
-        });
       }
       const items = applyResultTrimming(result.items, options, contract);
       printQuery({ ...result, items, ...contractIssueFields(loaded) }, runtime);
@@ -451,15 +403,6 @@ export function registerResourceCommands(
     });
 }
 
-interface ResourceQueryResult {
-  kind: string;
-  resource: string;
-  environment: string;
-  total: number;
-  items: ResourceRecord[];
-  contractIssues?: readonly CliErrorIssue[];
-}
-
 interface ResourceEnvironmentOverview {
   current: string | null;
   names: string[];
@@ -487,7 +430,8 @@ async function loadCommandResources(store: ConfigStore): Promise<LoadedCommandRe
     engine: new ResourceEngine(
       catalog.adapterRegistry,
       catalog.phaseHooksRegistry,
-      catalog.registry
+      catalog.registry,
+      catalog.handlerRegistry
     )
   };
 }
@@ -753,7 +697,10 @@ function createClient(environment: ResolvedEnvironment, service: string, timeout
   });
 }
 
-function printQuery(result: ResourceQueryResult, runtime: RuntimeOptions): void {
+function printQuery(
+  result: ResourceQueryResult & { contractIssues?: readonly CliErrorIssue[] },
+  runtime: RuntimeOptions
+): void {
   if (runtime.output === "compact-ndjson") {
     process.stdout.write(formatCompactNdjson(result.items, { meta: { ...result, items: undefined }, count: result.items.length }));
     return;
@@ -909,18 +856,6 @@ function parseDetailSelectOptions(
   );
 }
 
-function getSpecialHandler(
-  catalog: ResourceModuleCatalog,
-  contract: ResourceContract,
-  capability: "query"
-): SpecialResourceHandler | undefined {
-  if (!contract.handler) return undefined;
-  const handler = catalog.handlerRegistry.get(contract.handler);
-  if (typeof handler[capability] !== "function") {
-    throw new CliError(`资源 ${contract.id} 的 ${capability} 处理器未注册`);
-  }
-  return handler;
-}
 
 function sanitizeResourceOutput(
   catalog: ResourceModuleCatalog,
